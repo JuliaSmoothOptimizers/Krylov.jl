@@ -20,35 +20,6 @@
 
 export minres_qlp, minres_qlp!
 
-# Trust-region boundary step used by MINRES-QLP when radius > 0.
-# On entry, x is a point with ‖x‖ ≤ radius (up to rounding errors) and u = d ≠ 0 is a direction.
-# On exit, x = x + σd with σ ≥ 0 and ‖x + σd‖ = radius (σ ≤ 1 if `clamp`), and u is overwritten.
-# Lengths are computed in units of radius, on vectors whose entries are O(1): nothing is squared below
-# floatmin or above floatmax even when radius² is (e.g., Float16 with radius = 1e-4), and norms stay accurate.
-# kdivcopy! divides; kdiv! would multiply by 1 / s, which overflows when s is tiny.
-function minres_qlp_to_boundary!(n::Integer, x::AbstractVector{FC}, u::AbstractVector{FC}, radius::T,
-                                 clamp::Bool) where {T <: AbstractFloat, FC <: FloatOrComplex{T}}
-  kdivcopy!(n, x, x, radius)
-  ξ = knorm(n, x)  # ‖x‖ / radius
-  if ξ ≥ 1
-    # ‖x‖ ≤ radius was only checked through an estimate; guard against rounding errors.
-    kdivcopy!(n, x, x, ξ)
-  else
-    dNorm = knorm(n, u) / radius  # ‖d‖ / radius
-    # u ← d / ‖d‖, twice: the first norm can be inaccurate when the entries of d are tiny (e.g., in Float16).
-    kdivcopy!(n, u, u, knorm(n, u))
-    kdivcopy!(n, u, u, knorm(n, u))
-    # t = σ‖d‖ / radius solves t² + 2ct - (1 - ξ)(1 + ξ) = 0 with c = Re(xᴴu) / radius.
-    c = kdotr(n, x, u)
-    ω = (1 - ξ) * (1 + ξ)
-    t = c ≥ 0 ? ω / (c + sqrt(c * c + ω)) : sqrt(c * c + ω) - c
-    clamp && (t = min(t, dNorm))
-    kaxpy!(n, t, u, x)
-  end
-  kscal!(n, radius, x)
-  return x
-end
-
 """
     (x, stats) = minres_qlp(A, b::AbstractVector{FC};
                             M=I, ldiv::Bool=false, radius::T=zero(T), Artol::T=√eps(T),
@@ -91,7 +62,7 @@ For an in-place variant that reuses memory across solves, see [`minres_qlp!`](@r
 * `ldiv`: define whether the preconditioner uses `ldiv!` or `mul!`;
 * `radius`: add the trust-region constraint ‖x‖ ≤ `radius` if `radius > 0`. Useful to compute a step in a trust-region method for optimization. Only supported with `M = I`, and incompatible with `linesearch` and warm starts. If `radius > 0`:
  – if the iterate xₖ leaves the trust region, the solver returns the point where the segment [xₖ₋₁, xₖ] crosses the boundary;
- – if nonpositive curvature is detected at iteration k, the solver returns the point where the ray from xₖ₋₁ along the nonpositive curvature direction rₖ₋₁ crosses the boundary (x₀ = 0 and r₀ = b when k = 1). rₖ₋₁ is stored in `workspace.npc_dir` and `stats.npcCount` is set to 1;
+ – if nonpositive curvature is detected at iteration k, the solver returns the point from xₖ₋₁ along the nonpositive curvature direction rₖ₋₁ that crosses the boundary (x₀ = 0 and r₀ = b when k = 1). rₖ₋₁ is stored in `workspace.npc_dir` and `stats.npcCount` is set to 1;
  – in both cases, `stats.status` is set to "on trust-region boundary";
 * `λ`: regularization parameter;
 * `atol`: absolute stopping tolerance based on the residual norm;
@@ -180,7 +151,7 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
     # Tests M = Iₙ
     MisI = (M === I)
     (radius > 0 && !MisI) && error("trust-region constraint is not supported with a preconditioner")
-    track_npc = linesearch || (radius > 0)  # detect nonpositive curvature and keep track of rₖ
+    track_npc = linesearch || (radius > 0)
 
     # Check type consistency
     eltype(A) == FC || @warn "eltype(A) ≠ $FC. This could lead to errors or additional allocations in operator-vector products."
@@ -255,7 +226,7 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
     μbisₖ₋₂ = μbarₖ₋₁ = zero(T)
     kfill!(wₖ₋₁, zero(FC))
     kfill!(wₖ, zero(FC))
-    xNorm²_settled = zero(T)  # ‖x‖² / radius² for the part of xₖ already accumulated in x (exact if M = I, in exact arithmetic)
+    xNorm²_settled = zero(T)  # ‖x‖² / radius²
     on_boundary = false
     cₖ₋₂ = cₖ₋₁ = cₖ = one(T)   # Givens cosines used for the QR factorization of Tₖ₊₁.ₖ
     sₖ₋₂ = sₖ₋₁ = sₖ = zero(T)  # Givens sines used for the QR factorization of Tₖ₊₁.ₖ
@@ -350,25 +321,27 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
           cγ = cₖ₋₁ * λbarₖ
         end
         if cγ ≥ 0
-          # Nonpositive curvature detected: npc_dir = rₖ₋₁ and rₖ₋₁ᴴArₖ₋₁ ≤ 0.
           (verbose > 0) && @printf(iostream, "nonpositive curvature detected:  cₖ * λbarₖ = %e\n", cγ)
           if iter == 1
-            # linesearch: x = b. Trust region: x = x₀ = 0.
             linesearch && kcopy!(n, x, b)
           else
-            # x ← xₖ₋₁. Inside the loop, x only holds the settled part of the iterate;
-            # the last two terms are added after the loop ("Finalize the update of x"),
-            # so they must be added here as well before the early return.
+            # x ← xₖ₋₁: inside the loop, x only holds the settled part of the iterate
             iter ≥ 3 && kaxpy!(n, τₖ₋₁, wₖ₋₁, x)
             kaxpy!(n, τₖ, wₖ, x)
           end
           if radius > 0
-            # Move from xₖ₋₁ along npc_dir to the trust-region boundary.
-            # npc_dir is a descent direction of q(x) = ½xᴴAx - bᴴx at xₖ₋₁: ∇q(xₖ₋₁)ᴴrₖ₋₁ = -‖rₖ₋₁‖² < 0,
-            # so the positive root is the one to take.
-            kcopy!(n, p, npc_dir)
-            minres_qlp_to_boundary!(n, x, p, radius, false)  # x ← xₖ₋₁ + σrₖ₋₁ with x₀ = 0 when k = 1
-            # Residual history: add the residual norm of the returned point.
+            # x ← xₖ₋₁ + σ rₖ₋₁ on the boundary, σ > 0 (rₖ₋₁ is a descent direction at xₖ₋₁)
+            if iter == 1
+              kaxpy!(n, radius / knorm(n, npc_dir), npc_dir, x)
+            else
+              xNorm = knorm(n, x)
+              if xNorm ≥ radius
+                kscal!(n, radius / xNorm, x)
+              else
+                σ = maximum(to_boundary(n, x, npc_dir, p, radius; xNorm2 = xNorm * xNorm))
+                kaxpy!(n, σ, npc_dir, x)
+              end
+            end
             if history
               kmul!(p, A, x)
               (λ ≠ 0) && kaxpy!(n, λ, x, p)
@@ -450,7 +423,7 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
       # [ •    •    •    •   μₖ₋₂     •      •  ] [••]   [••]
       # [ •         •    •   ψₖ₋₂  μbisₖ₋₁   0  ] [••]   [••]
       # [ 0    •    •    0   ρₖ₋₂  ψbarₖ₋₁ μbarₖ] [τₖ]   [ζₖ]
-      τ̂ₖ₋₁, τ̂ₖ = τₖ₋₁, τₖ  # coefficients of xₖ₋₁ = x + τ̂ₖ₋₁wₖ₋₁ + τ̂ₖwₖ, before τ and w are updated
+      τ̂ₖ₋₁, τ̂ₖ = τₖ₋₁, τₖ  # xₖ₋₁ = x + τ̂ₖ₋₁wₖ₋₁ + τ̂ₖwₖ
       if iter == 1
         τₖ = ζₖ / μbarₖ
       elseif iter == 2
@@ -466,16 +439,11 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
         τₖ   = (ξₖ - ψbarₖ₋₁ * τₖ₋₁) / μbarₖ
       end
 
-      # Trust region: xₖ = Wₖtₖ, and the columns of Wₖ are orthonormal when M = I, so that
-      # ‖xₖ‖² = ‖x‖² + τₖ₋₂² + τₖ₋₁² + τₖ², where x holds the settled part of xₖ₋₁ (τₖ₋₂ = 0 if k ≤ 2).
-      # Before nonpositive curvature is detected, ‖xₖ‖ increases with k, so the first iterate outside
-      # the trust region determines the step.
+      # ‖xₖ‖² = ‖x‖² + τₖ₋₂² + τₖ₋₁² + τₖ² since Wₖ has orthonormal columns when M = I (in units of radius²)
       if radius > 0
-        # ‖xₖ‖² / radius², computed in units of radius so that squaring neither underflows nor overflows
         xₖNorm² = xNorm²_settled + (τₖ₋₂ / radius)^2 + (τₖ₋₁ / radius)^2 + (τₖ / radius)^2
         if xₖNorm² > 1
           on_boundary = true
-          # Save xₖ₋₁ while wₖ₋₁ and wₖ still hold the directions of iteration k-1.
           kcopy!(n, xₖ₋₁, x)
           kaxpy!(n, τ̂ₖ₋₁, wₖ₋₁, xₖ₋₁)
           kaxpy!(n, τ̂ₖ, wₖ, xₖ₋₁)
@@ -511,7 +479,7 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
         # Compute ẘₖ₋₁ and w̄ₖ
         kref!(n, w̄ₖ₋₁, wₐᵤₓ, cdₖ, sdₖ)
         @kswap!(wₖ₋₁, wₖ)
-        (radius > 0) && (xNorm²_settled += (τₖ₋₂ / radius)^2)  # τₖ₋₂ is now settled in x
+        (radius > 0) && (xNorm²_settled += (τₖ₋₂ / radius)^2)
       end
 
       # Update vₖ, M⁻¹vₖ₋₁, M⁻¹vₖ
@@ -589,29 +557,35 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
     if iter ≥ 2
       kaxpy!(n, τₖ₋₁, wₖ₋₁, x)
     end
-    # With radius > 0, always return the iterate xₖ: the minimum-length least-squares vector returned on an
-    # "inconsistent" exit is not an iterate, and the trust-region properties (model decrease) do not hold for it.
+    # With radius > 0, return the iterate xₖ rather than a least-squares vector
     if !inconsistent || radius > 0
       kaxpy!(n, τₖ, wₖ, x)
     end
 
     if radius > 0
       if on_boundary
-        # xₖ₋₁ is inside and x = xₖ is outside.
-        # Return the point where the segment [xₖ₋₁, xₖ] crosses the boundary.
-        kaxpy!(n, -one(FC), xₖ₋₁, x)  # x ← xₖ - xₖ₋₁
-        minres_qlp_to_boundary!(n, xₖ₋₁, x, radius, true)  # xₖ₋₁ ← xₖ₋₁ + σ(xₖ - xₖ₋₁), σ ≤ 1, with x₀ = 0 when k = 1
-        kcopy!(n, x, xₖ₋₁)
+        # x ← point where the segment [xₖ₋₁, xₖ] crosses the boundary
+        if iter == 1
+          kscal!(n, radius / knorm(n, x), x)
+        else
+          xNorm = knorm(n, xₖ₋₁)
+          if xNorm ≥ radius
+            kcopy!(n, x, xₖ₋₁)
+            kscal!(n, radius / xNorm, x)
+          else
+            kaxpy!(n, -one(FC), xₖ₋₁, x)
+            σ = min(one(T), maximum(to_boundary(n, xₖ₋₁, x, p, radius; xNorm2 = xNorm * xNorm)))
+            kaxpby!(n, one(FC), xₖ₋₁, σ, x)
+          end
+        end
       else
-        # Any other exit: the test on ‖xₖ‖ relied on an estimate that can be slightly too small in
-        # floating-point arithmetic (loss of orthogonality), so check the returned iterate.
+        # ‖xₖ‖ was tested on an estimate
         xNorm = knorm(n, x)
         if xNorm > radius
           kscal!(n, radius / xNorm, x)
           on_boundary = true
         end
       end
-      # Residual history: the last entry must describe the returned point, not xₖ.
       if history && on_boundary
         kmul!(p, A, x)
         (λ ≠ 0) && kaxpy!(n, λ, x, p)
