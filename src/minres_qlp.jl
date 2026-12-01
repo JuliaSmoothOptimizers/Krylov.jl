@@ -485,7 +485,9 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
       breakdown = βₖ₊₁ ≤ btol
 
       user_requested_exit = callback(workspace) :: Bool
-      zero_resid = zero_resid_mach | zero_resid_lim
+      # After a Lanczos breakdown, Kₖ is invariant: the system is consistent unless Tₖ is numerically singular.
+      consistent_breakdown = breakdown && abs(μbarₖ) > Artol * ANorm
+      zero_resid = zero_resid_mach | zero_resid_lim | consistent_breakdown
       resid_decrease = resid_decrease_lim
       solved = resid_decrease | zero_resid
       inconsistent = (ArNorm ≤ κ && abs(μbarₖ) ≤ Artol) || (breakdown && !solved)
