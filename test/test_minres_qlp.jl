@@ -58,6 +58,20 @@
       @test(Aresid ≤ minres_qlp_tol)
       @test stats.inconsistent
 
+      # Lanczos breakdown before the tolerance is reached on a nonsingular system:
+      # the system is consistent and the solution is returned.
+      A, b = diagm(FC[1.0e-2, 1.0, 1.0e2]), ones(FC, 3)
+      (x, stats) = minres_qlp(A, b, atol=0.0, rtol=1.0e-12)
+      @test !stats.inconsistent
+      @test stats.solved
+      @test x ≈ A \ b
+
+      # Lanczos breakdown on a singular inconsistent system: minimum-norm least-squares solution.
+      A, b = diagm(FC[0.0; collect(1.0:19.0)]), ones(FC, 20)
+      (x, stats) = minres_qlp(A, b, atol=0.0, rtol=1.0e-12)
+      @test stats.inconsistent
+      @test x ≈ pinv(Matrix(A)) * b
+
       # Shifted system
       A, b = symmetric_indefinite(FC=FC)
       λ = 2.0
