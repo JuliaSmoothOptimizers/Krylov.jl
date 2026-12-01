@@ -94,7 +94,24 @@
       # Verify that the returned direction indeed exhibits nonpositive curvature.
       # For both real and complex cases, ensure to take the real part.
       @test real(dot(npc_dir, A * npc_dir)) <= 0
-    
+
+      # Nonpositive curvature detected at iteration k > 1:
+      # x must be the last iterate xₖ₋₁ without nonpositive curvature,
+      # and npc_dir the direction detected at iteration k, i.e., b - Axₖ₋₁.
+      for (λneg, bneg) in ((-1.0, 1.0), (-1.0e-2, 1.0e-3))  # NPC detected early / late
+        A = diagm(FC[λneg; collect(1.0:19.0)])
+        b = FC[bneg; ones(19)]
+        workspace = MinresQlpWorkspace(A, b)
+        minres_qlp!(workspace, A, b, linesearch=true, atol=0.0, rtol=0.0, Artol=0.0)
+        x, stats, npc_dir = workspace.x, workspace.stats, workspace.npc_dir
+        @test stats.status == "nonpositive curvature"
+        k = stats.niter
+        @test k > 1
+        xₖ₋₁, _ = minres_qlp(A, b, itmax=k-1, atol=0.0, rtol=0.0, Artol=0.0)
+        @test x ≈ xₖ₋₁
+        @test npc_dir ≈ b - A * xₖ₋₁
+      end
+
       # Test Linesearch which would stop on the first call since A is negative definite
       A, b = symmetric_indefinite(FC=FC; shift = 5)
       workspace = MinresQlpWorkspace(A, b)
