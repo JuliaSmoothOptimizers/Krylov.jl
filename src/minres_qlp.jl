@@ -22,7 +22,7 @@ export minres_qlp, minres_qlp!
 
 """
     (x, stats) = minres_qlp(A, b::AbstractVector{FC};
-                            M=I, ldiv::Bool=false, Artol::T=√eps(T),
+                            M=I, ldiv::Bool=false, radius::T=zero(T), Artol::T=√eps(T),
                             linesearch::Bool=false, λ::T=zero(T), atol::T=√eps(T),
                             rtol::T=√eps(T), itmax::Int=0,
                             timemax::Float64=Inf, verbose::Int=0, history::Bool=false,
@@ -60,6 +60,12 @@ For an in-place variant that reuses memory across solves, see [`minres_qlp!`](@r
 
 * `M`: linear operator that models a Hermitian positive-definite matrix of size `n` used for centered preconditioning;
 * `ldiv`: define whether the preconditioner uses `ldiv!` or `mul!`;
+* `radius`: add the trust-region constraint ‖x‖ ≤ `radius` if `radius > 0`. Useful to compute a step in a trust-region method for optimization.
+If `radius > 0`:
+ – if xₖ leaves the trust region, the solver returns the point where the line from xₖ₋₁ through xₖ crosses the boundary;
+ – if nonpositive curvature is detected at iteration k, the solver returns the point the nonpositive curvature direction, the (preconditioned) residual of xₖ₋₁, crosses the boundary (x₀ = 0). This direction is stored in `workspace.npc_dir` and `stats.npcCount` is set to 1;
+ – if the system is found inconsistent. The solver returns the point from the minimum-norm least-squares solution. This direction is stored in `workspace.npc_dir` and `stats.npcCount` is set to 1;
+ `radius > 0` cannot be combined with `linesearch` or with a warm start;
 * `λ`: regularization parameter;
 * `atol`: absolute stopping tolerance based on the residual norm;
 * `rtol`: relative stopping tolerance based on the residual norm;
@@ -109,6 +115,7 @@ def_optargs_minres_qlp = (:(x0::AbstractVector),)
 
 def_kwargs_minres_qlp = (:(; M = I                        ),
                          :(; ldiv::Bool = false           ),
+                         :(; radius::T = zero(T)          ),
                          :(; linesearch::Bool = false     ),
                          :(; λ::T = zero(T)               ),
                          :(; atol::T = √eps(T)            ),
@@ -125,7 +132,7 @@ def_kwargs_minres_qlp = extract_parameters.(def_kwargs_minres_qlp)
 
 args_minres_qlp = (:A, :b)
 optargs_minres_qlp = (:x0,)
-kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, :timemax, :verbose, :history, :callback, :iostream)
+kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, :timemax, :verbose, :history, :callback, :iostream)
 
 @eval begin
   function minres_qlp!(workspace :: MinresQlpWorkspace{T,FC,S}, $(def_args_minres_qlp...); $(def_kwargs_minres_qlp...)) where {T <: AbstractFloat, FC <: FloatOrComplex{T}, S <: AbstractVector{FC}}
@@ -140,9 +147,12 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
     length(b) == m || error("Inconsistent problem size")
     (verbose > 0) && @printf(iostream, "MINRES-QLP: system of size %d\n", n)
     (workspace.warm_start && linesearch) && error("warm_start and linesearch cannot be used together")
+    (linesearch && radius > 0) && error("`linesearch` set to `true` but trust-region radius > 0")
+    (workspace.warm_start && radius > 0) && error("warm_start and trust-region radius > 0 cannot be used together")
 
     # Tests M = Iₙ
     MisI = (M === I)
+    track_npc = linesearch || (radius > 0)
 
     # Check type consistency
     eltype(A) == FC || @warn "eltype(A) ≠ $FC. This could lead to errors or additional allocations in operator-vector products."
@@ -150,10 +160,8 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
 
     # Set up workspace.
     allocate_if(!MisI, workspace, :vₖ, S, workspace.x)  # The length of vₖ is n
-    allocate_if(linesearch, workspace, :npc_dir , S, workspace.x)  # The length of npc_dir is n
-    if linesearch
-      npc_dir = workspace.npc_dir
-    end
+    allocate_if(track_npc, workspace, :npc_dir , S, workspace.x)  # The length of npc_dir is n
+    npc_dir = workspace.npc_dir
     wₖ₋₁, wₖ, M⁻¹vₖ₋₁, M⁻¹vₖ = workspace.wₖ₋₁, workspace.wₖ, workspace.M⁻¹vₖ₋₁, workspace.M⁻¹vₖ
     Δx, x, p, stats = workspace.Δx, workspace.x, workspace.p, workspace.stats
     warm_start = workspace.warm_start
@@ -176,13 +184,13 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
     # β₁v₁ = Mb
     MisI || mulorldiv!(vₖ, M, M⁻¹vₖ, ldiv)
     βₖ = knorm_elliptic(n, vₖ, M⁻¹vₖ)
-    linesearch && kcopy!(n, npc_dir , vₖ)  # npc_dir  ← v; contain the preconditioned initial residual
+    track_npc && kcopy!(n, npc_dir , vₖ)  # npc_dir  ← v; contain the preconditioned initial residual
     if βₖ ≠ 0
       kdiv!(n, M⁻¹vₖ, βₖ)
       MisI || kdiv!(n, vₖ, βₖ)
     end
 
-    rNorm = βₖ
+    rNorm = bNorm = βₖ
     ANorm² = zero(T)
     ANorm = zero(T)
     μmin = zero(T)
@@ -213,6 +221,8 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
     ζbarₖ = βₖ
     ξₖ₋₁ = zero(T)
     τₖ₋₂ = τₖ₋₁ = τₖ = zero(T)
+    xNorm_settled = zero(T)  # ‖x‖, only computed if radius > 0
+    on_boundary = false
     ψbarₖ₋₂ = zero(T)
     μbisₖ₋₂ = μbarₖ₋₁ = zero(T)
     kfill!(wₖ₋₁, zero(FC))
@@ -235,7 +245,7 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
     overtimed = false
     stats.indefinite = false
 
-    while !(solved || tired || inconsistent || ill_cond_mach || breakdown || user_requested_exit || overtimed)
+    while !(solved || tired || inconsistent || ill_cond_mach || breakdown || user_requested_exit || overtimed || on_boundary)
       # Update iteration index.
       iter = iter + 1
 
@@ -302,7 +312,7 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
       iter == 1 && (λbarₖ = αₖ)
 
       # Check for nonpositive curvature
-      if linesearch
+      if track_npc
         # if the first iteration, we need to check c₁ * λbar₁ = -α₁
         if iter == 1
           cγ = -αₖ
@@ -310,7 +320,25 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
           cγ = cₖ₋₁ * λbarₖ
         end
         if cγ ≥ 0
-          if iter == 1
+          if radius > 0
+            # x ← xₖ₋₁ (x₀ = 0): inside the loop, x only holds the settled part of the iterate
+            iter ≥ 3 && kaxpy!(n, τₖ₋₁, wₖ₋₁, x)
+            iter ≥ 2 && kaxpy!(n, τₖ, wₖ, x)
+            # x ← xₖ₋₁ + σrₖ₋₁ on the boundary, σ > 0: rₖ₋₁ is a descent direction for q at xₖ₋₁
+            MisI || mulorldiv!(p, M, x, !ldiv)
+            xNorm = MisI ? knorm(n, x) : sqrt(kdotr(n, x, p))  # trust-region norm
+            if xNorm ≥ radius  # ‖xₖ₋₁‖ ≤ radius was only tested on an estimate
+              α = radius / xNorm
+              kscal!(n, α, x)
+              rNorm = sqrt((1 - α)^2 * bNorm^2 + α * (2 - α) * ζbarₖ^2)
+            else
+              σ = maximum(to_boundary(n, x, npc_dir, p, radius; xNorm2 = xNorm * xNorm, M = M, ldiv = !ldiv))
+              kaxpy!(n, σ, npc_dir, x)
+              # ‖rₖ₋₁ - σArₖ₋₁‖ with rₖ₋₁ᴴArₖ₋₁ = -‖rₖ₋₁‖²cγ and ‖Arₖ₋₁‖ = ‖rₖ₋₁‖√(λbarₖ² + (cₖ₋₁βₖ₊₁)²)
+              rNorm = abs(ζbarₖ) * sqrt(1 + 2 * σ * cγ + σ^2 * (λbarₖ^2 + (cₖ₋₁ * βₖ₊₁)^2))
+            end
+            history && push!(rNorms, rNorm)
+          elseif iter == 1
             kcopy!(n, x, b)
           else
             # x ← xₖ₋₁: inside the loop, x only holds the settled part of the iterate
@@ -324,7 +352,7 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
           stats.niter = iter
           stats.inconsistent = false
           stats.timer = start_time |> ktimer
-          stats.status = "nonpositive curvature"
+          stats.status = radius > 0 ? "on trust-region boundary" : "nonpositive curvature"
           workspace.warm_start = false
           stats.indefinite = true
           return workspace
@@ -345,7 +373,7 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
       ζbarₖ₊₁ = sₖ * ζbarₖ
 
       # check for nonpositive curvature
-      if linesearch
+      if track_npc
         kscal!(n, sₖ * sₖ, npc_dir)  # npc_dir  = sₖ * sₖ * npc_dir
         kaxpy!(n, -ζbarₖ₊₁ * cₖ , vₖ₊₁, npc_dir)  # npc_dir  = npc_dir  - ζbarₖ * cₖ * vₖ, this is rₖ
       end
@@ -393,6 +421,7 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
       # [ •    •    •    •   μₖ₋₂     •      •  ] [••]   [••]
       # [ •         •    •   ψₖ₋₂  μbisₖ₋₁   0  ] [••]   [••]
       # [ 0    •    •    0   ρₖ₋₂  ψbarₖ₋₁ μbarₖ] [τₖ]   [ζₖ]
+      τ̂ₖ₋₁, τ̂ₖ = τₖ₋₁, τₖ  # xₖ₋₁ = x + τ̂ₖ₋₁wₖ₋₁ + τ̂ₖwₖ
       if iter == 1
         τₖ = ζₖ / μbarₖ
       elseif iter == 2
@@ -406,6 +435,15 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
         τₖ₋₁ = (ξₖ₋₁ - ψₖ₋₂ * τₖ₋₂) / μbisₖ₋₁
         ξₖ   = ζₖ - ρₖ₋₂ * τₖ₋₂
         τₖ   = (ξₖ - ψbarₖ₋₁ * τₖ₋₁) / μbarₖ
+      end
+
+      # ‖xₖ‖ = ‖tₖ‖ in the trust-region norm, in which the columns of Wₖ are orthonormal (Choi, Paige and Saunders, 2011)
+      if radius > 0 && hypot(xNorm_settled, τₖ₋₂, τₖ₋₁, τₖ) > radius
+        on_boundary = true
+        # M⁻¹vₖ₋₁ (which holds vₖ₊₁ if M ≠ I) is no longer needed: store xₖ₋₁ in it
+        kcopy!(n, M⁻¹vₖ₋₁, x)
+        kaxpy!(n, τ̂ₖ₋₁, wₖ₋₁, M⁻¹vₖ₋₁)
+        kaxpy!(n, τ̂ₖ, wₖ, M⁻¹vₖ₋₁)
       end
 
       # Compute directions wₖ₋₂, ẘₖ₋₁ and w̄ₖ, last columns of Wₖ = Vₖ(Pₖ)ᴴ
@@ -436,12 +474,15 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
         # Compute ẘₖ₋₁ and w̄ₖ
         kref!(n, w̄ₖ₋₁, wₐᵤₓ, cdₖ, sdₖ)
         @kswap!(wₖ₋₁, wₖ)
+        (radius > 0) && (xNorm_settled = hypot(xNorm_settled, τₖ₋₂))
       end
 
       # Update vₖ, M⁻¹vₖ₋₁, M⁻¹vₖ
-      MisI || kcopy!(n, vₖ, vₖ₊₁)  # vₖ ← vₖ₊₁
-      kcopy!(n, M⁻¹vₖ₋₁, M⁻¹vₖ)    # M⁻¹vₖ₋₁ ← M⁻¹vₖ
-      kcopy!(n, M⁻¹vₖ, p)          # M⁻¹vₖ ← p
+      if !on_boundary
+        MisI || kcopy!(n, vₖ, vₖ₊₁)  # vₖ ← vₖ₊₁
+        kcopy!(n, M⁻¹vₖ₋₁, M⁻¹vₖ)    # M⁻¹vₖ₋₁ ← M⁻¹vₖ
+        kcopy!(n, M⁻¹vₖ, p)          # M⁻¹vₖ ← p
+      end
 
       # Update ‖rₖ‖ estimate
       # ‖ rₖ ‖ = |ζbarₖ₊₁|
@@ -517,6 +558,51 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
       kaxpy!(n, τₖ, wₖ, x)
     end
 
+    if radius > 0
+      if inconsistent
+        # ‖Awₖ‖ ≈ |μbarₖ| is negligible: x ← x + σd on the boundary with d = ±wₖ a descent direction for q,
+        # i.e., Re⟨rₖ, d⟩ = Re⟨b, d⟩ > 0
+        kcopy!(n, npc_dir, wₖ)
+        kdotr(n, b, wₖ) < 0 && kscal!(n, -one(FC), npc_dir)
+        stats.npcCount = 1
+        on_boundary = true
+        MisI || mulorldiv!(p, M, x, !ldiv)
+        xNorm = MisI ? knorm(n, x) : sqrt(kdotr(n, x, p))
+        if xNorm ≥ radius
+          kscal!(n, radius / xNorm, x)
+        else
+          σ = maximum(to_boundary(n, x, npc_dir, p, radius; xNorm2 = xNorm * xNorm, M = M, ldiv = !ldiv))
+          kaxpy!(n, σ, npc_dir, x)  # A(±wₖ) ≈ 0 leaves the residual unchanged
+        end
+      elseif on_boundary
+        # x ← xₖ₋₁ + σ(xₖ - xₖ₋₁) on the boundary, with xₖ₋₁ stored in M⁻¹vₖ₋₁
+        xₖ₋₁ = M⁻¹vₖ₋₁
+        MisI || mulorldiv!(p, M, xₖ₋₁, !ldiv)
+        xNorm = MisI ? knorm(n, xₖ₋₁) : sqrt(kdotr(n, xₖ₋₁, p))
+        if xNorm ≥ radius  # ‖xₖ₋₁‖ ≤ radius was only tested on an estimate
+          α = radius / xNorm
+          kcopy!(n, x, xₖ₋₁)
+          kscal!(n, α, x)
+          history && (rNorms[end] = sqrt((1 - α)^2 * bNorm^2 + α * (2 - α) * rNorms[end-1]^2))
+        else
+          kaxpy!(n, -one(FC), xₖ₋₁, x)
+          σ = maximum(to_boundary(n, xₖ₋₁, x, p, radius; xNorm2 = xNorm * xNorm, M = M, ldiv = !ldiv))
+          kaxpby!(n, one(FC), xₖ₋₁, σ, x)
+          # (1 - σ)rₖ₋₁ + σrₖ with ⟨rₖ₋₁, rₖ⟩ = ‖rₖ‖²
+          history && (rNorms[end] = sqrt((1 - σ)^2 * rNorms[end-1]^2 + σ * (2 - σ) * rNorms[end]^2))
+        end
+      else
+        MisI || mulorldiv!(p, M, x, !ldiv)
+        xNorm = MisI ? knorm(n, x) : sqrt(kdotr(n, x, p))
+        if xNorm > radius  # ‖xₖ‖ was only tested on an estimate
+          α = radius / xNorm
+          kscal!(n, α, x)
+          on_boundary = true
+          history && (rNorms[end] = sqrt((1 - α)^2 * bNorm^2 + α * (2 - α) * rNorms[end]^2))
+        end
+      end
+    end
+
     # Termination status
     tired               && (status = "maximum number of iterations exceeded")
     ill_cond_mach       && (status = "condition number seems too large for this machine")
@@ -525,6 +611,7 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
     solved              && (status = "solution good enough given atol and rtol")
     user_requested_exit && (status = "user-requested exit")
     overtimed           && (status = "time limit exceeded")
+    on_boundary         && (status = "on trust-region boundary")
 
     # Update x
     warm_start && kaxpy!(n, one(FC), Δx, x)
@@ -532,7 +619,7 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
 
    # Update stats
     stats.niter = iter
-    stats.solved = solved
+    stats.solved = solved || on_boundary
     stats.inconsistent = inconsistent
     stats.timer = start_time |> ktimer
     stats.status = status
