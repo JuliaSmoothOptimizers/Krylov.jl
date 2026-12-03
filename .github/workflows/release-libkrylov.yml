@@ -89,9 +89,9 @@ jobs:
       JULIA_CPU_TARGET: ${{ matrix.cpu_target }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: julia-actions/setup-julia@v2
+      - uses: julia-actions/setup-julia@v3
         with:
           version: '1.13'
 
