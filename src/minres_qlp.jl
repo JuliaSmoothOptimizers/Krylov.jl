@@ -266,7 +266,7 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
         MisI || kdiv!(m, p, βₖ₊₁)
       end
 
-      ANorm² = ANorm² + αₖ * αₖ + βₖ * βₖ + βₖ₊₁ * βₖ₊₁
+      ANorm² = ANorm² + αₖ * αₖ + βₖ₊₁ * βₖ₊₁ + (iter ≥ 2 ? βₖ * βₖ : zero(T))
 
       # Update the QR factorization of Tₖ₊₁.ₖ = Qₖ [ Rₖ ].
       #                                            [ Oᵀ ]
@@ -485,7 +485,12 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
       breakdown = βₖ₊₁ ≤ btol
 
       user_requested_exit = callback(workspace) :: Bool
-      zero_resid = zero_resid_mach | zero_resid_lim
+      # stopping tests
+      # After a Lanczos breakdown with βₖ₊₁ negligible relative to ‖A‖, AVₖ ≈ VₖTₖ. If Tₖ is not numerically
+      # singular, xₖ solves the system up to a backward error of order btol: check it before reporting success.
+      # When M = I, ‖xₖ‖ = ‖tₖ‖ = hypot(‖x‖, τₖ₋₁, τₖ), since x holds the settled part of xₖ.
+      consistent_breakdown = MisI && breakdown && (βₖ₊₁ ≤ btol * ANorm) && (abs(μbarₖ) > Artol * ANorm) && (rNorm ≤ btol * ANorm * hypot(xNorm, τₖ₋₁, τₖ))
+      zero_resid = zero_resid_mach | zero_resid_lim | consistent_breakdown
       resid_decrease = resid_decrease_lim
       solved = resid_decrease | zero_resid
       inconsistent = (ArNorm ≤ κ && abs(μbarₖ) ≤ Artol) || (breakdown && !solved)
