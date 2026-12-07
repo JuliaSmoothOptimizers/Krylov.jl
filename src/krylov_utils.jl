@@ -387,7 +387,7 @@ function to_boundary(n :: Int, x :: AbstractVector{FC}, d :: AbstractVector{FC},
     # (dᴴMd) σ² + (xᴴMd + dᴴMx) σ + (xᴴMx - Δ²).
     mulorldiv!(z, M, x, ldiv)
     rxd = kdot(n, z, d)
-    xNorm2 = kdotr(n, z, x)
+    xNorm2 == zero(T) && (xNorm2 = kdotr(n, z, x))
     mulorldiv!(z, M, d, ldiv)
     dNorm2 = kdotr(n, z, d)
   end
