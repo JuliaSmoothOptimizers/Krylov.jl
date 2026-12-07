@@ -213,6 +213,7 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
     ζbarₖ = βₖ
     ξₖ₋₁ = zero(T)
     τₖ₋₂ = τₖ₋₁ = τₖ = zero(T)
+    xNorm_settled = zero(T)  # ‖x‖ in the norm in which the columns of Wₖ are orthonormal
     ψbarₖ₋₂ = zero(T)
     μbisₖ₋₂ = μbarₖ₋₁ = zero(T)
     kfill!(wₖ₋₁, zero(FC))
@@ -266,7 +267,9 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
         MisI || kdiv!(m, p, βₖ₊₁)
       end
 
-      ANorm² = ANorm² + αₖ * αₖ + βₖ₊₁ * βₖ₊₁ + (iter ≥ 2 ? βₖ * βₖ : zero(T))
+      # ‖T̄ₖ‖²_F = ‖T̄ₖ₋₁‖²_F + βₖ² + αₖ² + βₖ₊₁², where β₁ = ‖b‖ is not an entry of T̄ₖ
+      ANorm² = ANorm² + αₖ * αₖ + βₖ₊₁ * βₖ₊₁
+      iter ≥ 2 && (ANorm² = ANorm² + βₖ * βₖ)
 
       # Update the QR factorization of Tₖ₊₁.ₖ = Qₖ [ Rₖ ].
       #                                            [ Oᵀ ]
@@ -436,6 +439,7 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
         # Compute ẘₖ₋₁ and w̄ₖ
         kref!(n, w̄ₖ₋₁, wₐᵤₓ, cdₖ, sdₖ)
         @kswap!(wₖ₋₁, wₖ)
+        xNorm_settled = hypot(xNorm_settled, τₖ₋₂)
       end
 
       # Update vₖ, M⁻¹vₖ₋₁, M⁻¹vₖ
@@ -485,11 +489,11 @@ kwargs_minres_qlp = (:M, :ldiv, :linesearch, :λ, :atol, :rtol, :Artol, :itmax, 
       breakdown = βₖ₊₁ ≤ btol
 
       user_requested_exit = callback(workspace) :: Bool
-      # stopping tests
-      # After a Lanczos breakdown with βₖ₊₁ negligible relative to ‖A‖, AVₖ ≈ VₖTₖ. If Tₖ is not numerically
-      # singular, xₖ solves the system up to a backward error of order btol: check it before reporting success.
-      # When M = I, ‖xₖ‖ = ‖tₖ‖ = hypot(‖x‖, τₖ₋₁, τₖ), since x holds the settled part of xₖ.
-      consistent_breakdown = MisI && breakdown && (βₖ₊₁ ≤ btol * ANorm) && (abs(μbarₖ) > Artol * ANorm) && (rNorm ≤ btol * ANorm * hypot(xNorm, τₖ₋₁, τₖ))
+      # After a Lanczos breakdown with βₖ₊₁ negligible relative to ‖A‖, Kₖ is numerically invariant: the system is
+      # consistent unless Tₖ is numerically singular, and xₖ then solves it up to a backward error of order btol.
+      # ‖tₖ‖ = ‖xₖ‖ is measured in the same norm as rNorm and ANorm, so that the test holds for any M.
+      tNorm = hypot(xNorm_settled, τₖ₋₁, τₖ)
+      consistent_breakdown = breakdown && (βₖ₊₁ ≤ btol * ANorm) && (abs(μbarₖ) > Artol * ANorm) && (rNorm ≤ btol * ANorm * tNorm)
       zero_resid = zero_resid_mach | zero_resid_lim | consistent_breakdown
       resid_decrease = resid_decrease_lim
       solved = resid_decrease | zero_resid
