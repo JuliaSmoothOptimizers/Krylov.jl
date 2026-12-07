@@ -54,7 +54,7 @@ jobs:
             libdir:  bin
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # -----------------------------------------------------------------------
       # The C (krylov.h) and Fortran (krylov.f90) headers each expose the
@@ -82,7 +82,7 @@ jobs:
           [ "$fail" -eq 0 ] && echo "Header versions match Project.toml ($ver)."
           exit $fail
 
-      - uses: julia-actions/setup-julia@v2
+      - uses: julia-actions/setup-julia@v3
         with:
           version: '1.13'
 
