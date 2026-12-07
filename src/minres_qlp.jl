@@ -60,11 +60,13 @@ For an in-place variant that reuses memory across solves, see [`minres_qlp!`](@r
 
 * `M`: linear operator that models a Hermitian positive-definite matrix of size `n` used for centered preconditioning;
 * `ldiv`: define whether the preconditioner uses `ldiv!` or `mul!`;
-* `radius`: add the trust-region constraint ‖x‖ ≤ `radius` if `radius > 0`. Useful to compute a step in a trust-region method for optimization.
+* `radius`: add the trust-region constraint ‖x‖ ≤ `radius` if `radius > 0`. Useful to compute a step in a trust-region method for optimization. With a preconditioner, ‖x‖ is the norm defined by the preconditioner, as in `cg`: ‖x‖² = xᴴM⁻¹x if `ldiv = false` and ‖x‖² = xᴴMx if `ldiv = true`. `M` must then also support `ldiv!` if `ldiv = false`, and `mul!` if `ldiv = true`.
 If `radius > 0`:
- – if xₖ leaves the trust region, the solver returns the point where the line from xₖ₋₁ through xₖ crosses the boundary;
- – if nonpositive curvature is detected at iteration k, the solver returns the point the nonpositive curvature direction, the (preconditioned) residual of xₖ₋₁, crosses the boundary (x₀ = 0). This direction is stored in `workspace.npc_dir` and `stats.npcCount` is set to 1;
- – if the system is found inconsistent. The solver returns the point from the minimum-norm least-squares solution. This direction is stored in `workspace.npc_dir` and `stats.npcCount` is set to 1;
+ – if xₖ leaves the trust region, the solver returns the point where the segment from xₖ₋₁ to xₖ crosses the boundary;
+ – if nonpositive curvature is detected at iteration k, the solver returns xₖ₋₁ + σd, where d is the (preconditioned) residual of xₖ₋₁ and σ > 0 is such that the point lies on the boundary (x₀ = 0). The direction d is stored in `workspace.npc_dir` and `stats.npcCount` is set to 1;
+ – if the solver stops because the system is found inconsistent, the last column w̄ₖ of Wₖ satisfies ‖Aw̄ₖ‖ ≈ 0. The solver returns x + σd, where x is the point it would return without trust region (or xₖ₋₁ if xₖ leaves the trust region), d = ±w̄ₖ with the sign that makes q(x) = ½xᴴ(A + λI)x - bᴴx decrease along d, and σ ≥ 0 is such that the point lies on the boundary. The direction d is stored in `workspace.npc_dir` and `stats.npcCount` is set to 1;
+ – in these three cases, `stats.status` is set to "on trust-region boundary".
+ ‖xₖ‖ is computed as ‖tₖ‖, where xₖ = Wₖtₖ (Choi, Paige and Saunders, 2011). This is exact as long as the Lanczos vectors are orthonormal, so the constraint holds up to the loss of orthogonality.
  `radius > 0` cannot be combined with `linesearch` or with a warm start;
 * `λ`: regularization parameter;
 * `atol`: absolute stopping tolerance based on the residual norm;
@@ -190,7 +192,7 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
       MisI || kdiv!(n, vₖ, βₖ)
     end
 
-    rNorm = bNorm = βₖ
+    rNorm = βₖ
     ANorm² = zero(T)
     ANorm = zero(T)
     μmin = zero(T)
@@ -222,6 +224,7 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
     ξₖ₋₁ = zero(T)
     τₖ₋₂ = τₖ₋₁ = τₖ = zero(T)
     xNorm_settled = zero(T)  # ‖x‖, only computed if radius > 0
+    xₖ₋₁Norm = xₖNorm = zero(T)  # ‖xₖ₋₁‖ and ‖xₖ‖ = ‖tₖ‖, only computed if radius > 0
     on_boundary = false
     ψbarₖ₋₂ = zero(T)
     μbisₖ₋₂ = μbarₖ₋₁ = zero(T)
@@ -324,19 +327,12 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
             # x ← xₖ₋₁ (x₀ = 0): inside the loop, x only holds the settled part of the iterate
             iter ≥ 3 && kaxpy!(n, τₖ₋₁, wₖ₋₁, x)
             iter ≥ 2 && kaxpy!(n, τₖ, wₖ, x)
-            # x ← xₖ₋₁ + σrₖ₋₁ on the boundary, σ > 0: rₖ₋₁ is a descent direction for q at xₖ₋₁
-            MisI || mulorldiv!(p, M, x, !ldiv)
-            xNorm = MisI ? knorm(n, x) : sqrt(kdotr(n, x, p))  # trust-region norm
-            if xNorm ≥ radius  # ‖xₖ₋₁‖ ≤ radius was only tested on an estimate
-              α = radius / xNorm
-              kscal!(n, α, x)
-              rNorm = sqrt((1 - α)^2 * bNorm^2 + α * (2 - α) * ζbarₖ^2)
-            else
-              σ = maximum(to_boundary(n, x, npc_dir, p, radius; xNorm2 = xNorm * xNorm, M = M, ldiv = !ldiv))
-              kaxpy!(n, σ, npc_dir, x)
-              # ‖rₖ₋₁ - σArₖ₋₁‖ with rₖ₋₁ᴴArₖ₋₁ = -‖rₖ₋₁‖²cγ and ‖Arₖ₋₁‖ = ‖rₖ₋₁‖√(λbarₖ² + (cₖ₋₁βₖ₊₁)²)
-              rNorm = abs(ζbarₖ) * sqrt(1 + 2 * σ * cγ + σ^2 * (λbarₖ^2 + (cₖ₋₁ * βₖ₊₁)^2))
-            end
+            # x ← xₖ₋₁ + σrₖ₋₁ on the boundary, σ > 0: rₖ₋₁ is a descent direction for q at xₖ₋₁.
+            # xₖNorm has not been updated yet at this iteration: it holds ‖xₖ₋₁‖ = ‖tₖ₋₁‖ ≤ radius.
+            σ = maximum(to_boundary(n, x, npc_dir, p, radius; xNorm2 = xₖNorm * xₖNorm, M = M, ldiv = !ldiv))
+            kaxpy!(n, σ, npc_dir, x)
+            # ‖rₖ₋₁ - σArₖ₋₁‖ with rₖ₋₁ᴴArₖ₋₁ = -‖rₖ₋₁‖²cγ and ‖Arₖ₋₁‖ = ‖rₖ₋₁‖√(λbarₖ² + (cₖ₋₁βₖ₊₁)²)
+            rNorm = abs(ζbarₖ) * sqrt(1 + 2 * σ * cγ + σ^2 * (λbarₖ^2 + (cₖ₋₁ * βₖ₊₁)^2))
             history && push!(rNorms, rNorm)
           elseif iter == 1
             kcopy!(n, x, b)
@@ -421,7 +417,10 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
       # [ •    •    •    •   μₖ₋₂     •      •  ] [••]   [••]
       # [ •         •    •   ψₖ₋₂  μbisₖ₋₁   0  ] [••]   [••]
       # [ 0    •    •    0   ρₖ₋₂  ψbarₖ₋₁ μbarₖ] [τₖ]   [ζₖ]
-      τ̂ₖ₋₁, τ̂ₖ = τₖ₋₁, τₖ  # xₖ₋₁ = x + τ̂ₖ₋₁wₖ₋₁ + τ̂ₖwₖ
+      # Inside the loop, x only holds the settled part of the iterate. Before the update below,
+      # τₖ₋₁ and τₖ are the last two coefficients of xₖ₋₁ = x + τₖ₋₁wₖ₋₁ + τₖwₖ.
+      # They are saved because xₖ₋₁ is needed if xₖ leaves the trust region.
+      τ̂ₖ₋₁, τ̂ₖ = τₖ₋₁, τₖ
       if iter == 1
         τₖ = ζₖ / μbarₖ
       elseif iter == 2
@@ -438,12 +437,16 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
       end
 
       # ‖xₖ‖ = ‖tₖ‖ in the trust-region norm, in which the columns of Wₖ are orthonormal (Choi, Paige and Saunders, 2011)
-      if radius > 0 && hypot(xNorm_settled, τₖ₋₂, τₖ₋₁, τₖ) > radius
-        on_boundary = true
-        # M⁻¹vₖ₋₁ (which holds vₖ₊₁ if M ≠ I) is no longer needed: store xₖ₋₁ in it
-        kcopy!(n, M⁻¹vₖ₋₁, x)
-        kaxpy!(n, τ̂ₖ₋₁, wₖ₋₁, M⁻¹vₖ₋₁)
-        kaxpy!(n, τ̂ₖ, wₖ, M⁻¹vₖ₋₁)
+      if radius > 0
+        xₖ₋₁Norm = xₖNorm  # ≤ radius, otherwise the loop would have stopped
+        xₖNorm = hypot(xNorm_settled, τₖ₋₂, τₖ₋₁, τₖ)
+        if xₖNorm > radius
+          on_boundary = true
+          # M⁻¹vₖ₋₁ (which holds vₖ₊₁ if M ≠ I) is no longer needed: store xₖ₋₁ in it
+          kcopy!(n, M⁻¹vₖ₋₁, x)
+          kaxpy!(n, τ̂ₖ₋₁, wₖ₋₁, M⁻¹vₖ₋₁)
+          kaxpy!(n, τ̂ₖ, wₖ, M⁻¹vₖ₋₁)
+        end
       end
 
       # Compute directions wₖ₋₂, ẘₖ₋₁ and w̄ₖ, last columns of Wₖ = Vₖ(Pₖ)ᴴ
@@ -560,46 +563,30 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
 
     if radius > 0
       if inconsistent
-        # ‖Awₖ‖ ≈ |μbarₖ| is negligible: x ← x + σd on the boundary with d = ±wₖ a descent direction for q,
-        # i.e., Re⟨rₖ, d⟩ = Re⟨b, d⟩ > 0
+        # The solver stopped because Tₖ is numerically singular. Since AWₖ = Vₖ₊₁Qₖᴴ[Lₖ; 0] and the last column of Lₖ
+        # is μbarₖeₖ, ‖Aw̄ₖ‖ = |μbarₖ| ≈ 0: w̄ₖ is a direction of zero curvature, and q(x + σd) ≈ q(x) - σRe⟨b, d⟩ for d = ±w̄ₖ.
+        # With the sign such that Re⟨b, d⟩ > 0, q decreases linearly along d, so the step goes to the boundary.
+        # In exact arithmetic this zero curvature is detected by the test cγ ≥ 0, but in floating point cγ = ±O(ε).
+        if on_boundary
+          kcopy!(n, x, M⁻¹vₖ₋₁)  # xₖ is outside the trust region: start from xₖ₋₁
+          x₀Norm = xₖ₋₁Norm
+        else
+          x₀Norm = min(hypot(xNorm_settled, τₖ₋₁), xₖNorm)  # x = settled part + τₖ₋₁wₖ₋₁ since τₖwₖ was not added
+        end
         kcopy!(n, npc_dir, wₖ)
         kdotr(n, b, wₖ) < 0 && kscal!(n, -one(FC), npc_dir)
         stats.npcCount = 1
         on_boundary = true
-        MisI || mulorldiv!(p, M, x, !ldiv)
-        xNorm = MisI ? knorm(n, x) : sqrt(kdotr(n, x, p))
-        if xNorm ≥ radius
-          kscal!(n, radius / xNorm, x)
-        else
-          σ = maximum(to_boundary(n, x, npc_dir, p, radius; xNorm2 = xNorm * xNorm, M = M, ldiv = !ldiv))
-          kaxpy!(n, σ, npc_dir, x)  # A(±wₖ) ≈ 0 leaves the residual unchanged
-        end
+        σ = maximum(to_boundary(n, x, npc_dir, p, radius; xNorm2 = x₀Norm * x₀Norm, M = M, ldiv = !ldiv))
+        kaxpy!(n, σ, npc_dir, x)  # A(±w̄ₖ) ≈ 0 leaves the residual unchanged
       elseif on_boundary
-        # x ← xₖ₋₁ + σ(xₖ - xₖ₋₁) on the boundary, with xₖ₋₁ stored in M⁻¹vₖ₋₁
+        # x ← xₖ₋₁ + σ(xₖ - xₖ₋₁) on the boundary, with xₖ₋₁ stored in M⁻¹vₖ₋₁ and ‖xₖ₋₁‖ = ‖tₖ₋₁‖ ≤ radius
         xₖ₋₁ = M⁻¹vₖ₋₁
-        MisI || mulorldiv!(p, M, xₖ₋₁, !ldiv)
-        xNorm = MisI ? knorm(n, xₖ₋₁) : sqrt(kdotr(n, xₖ₋₁, p))
-        if xNorm ≥ radius  # ‖xₖ₋₁‖ ≤ radius was only tested on an estimate
-          α = radius / xNorm
-          kcopy!(n, x, xₖ₋₁)
-          kscal!(n, α, x)
-          history && (rNorms[end] = sqrt((1 - α)^2 * bNorm^2 + α * (2 - α) * rNorms[end-1]^2))
-        else
-          kaxpy!(n, -one(FC), xₖ₋₁, x)
-          σ = maximum(to_boundary(n, xₖ₋₁, x, p, radius; xNorm2 = xNorm * xNorm, M = M, ldiv = !ldiv))
-          kaxpby!(n, one(FC), xₖ₋₁, σ, x)
-          # (1 - σ)rₖ₋₁ + σrₖ with ⟨rₖ₋₁, rₖ⟩ = ‖rₖ‖²
-          history && (rNorms[end] = sqrt((1 - σ)^2 * rNorms[end-1]^2 + σ * (2 - σ) * rNorms[end]^2))
-        end
-      else
-        MisI || mulorldiv!(p, M, x, !ldiv)
-        xNorm = MisI ? knorm(n, x) : sqrt(kdotr(n, x, p))
-        if xNorm > radius  # ‖xₖ‖ was only tested on an estimate
-          α = radius / xNorm
-          kscal!(n, α, x)
-          on_boundary = true
-          history && (rNorms[end] = sqrt((1 - α)^2 * bNorm^2 + α * (2 - α) * rNorms[end]^2))
-        end
+        kaxpy!(n, -one(FC), xₖ₋₁, x)
+        σ = maximum(to_boundary(n, xₖ₋₁, x, p, radius; xNorm2 = xₖ₋₁Norm * xₖ₋₁Norm, M = M, ldiv = !ldiv))
+        kaxpby!(n, one(FC), xₖ₋₁, σ, x)
+        # (1 - σ)rₖ₋₁ + σrₖ with ⟨rₖ₋₁, rₖ⟩ = ‖rₖ‖²
+        history && (rNorms[end] = sqrt((1 - σ)^2 * rNorms[end-1]^2 + σ * (2 - σ) * rNorms[end]^2))
       end
     end
 
