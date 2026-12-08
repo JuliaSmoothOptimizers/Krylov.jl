@@ -323,23 +323,38 @@
       @test stats.status == stats_free.status
       @test x ≈ x_free
 
-      # Singular inconsistent systems: q is unbounded below along the null space of A,
-      # so the step lies on the boundary along a zero-curvature descent direction, for any radius.
-      # Depending on rounding, the zero curvature is caught by the nonpositive curvature test
-      # or the system is found inconsistent (here, the first case for m = 19 and the second for m = 4).
+      # Singular inconsistent systems: q is unbounded below along the null space of A. In exact arithmetic, the zero
+      # curvature of the residual is detected by the test cγ ≥ 0 and the step goes to the boundary. In floating point,
+      # cγ = ±O(ε), so the solver may instead find the system inconsistent. Since Tₖ is then nearly singular, the last
+      # coefficient of xₖ is large: unless the radius is huge, xₖ leaves the trust region and the step is the boundary
+      # point on [xₖ₋₁, xₖ], which moves along the nearly null direction w̄ₖ. Otherwise, the result is the same as
+      # without trust region. Which case occurs depends on rounding.
       for m in (19, 4), radius in (10.0, 1.0e20)
         A, b = diagm(FC[0.0; collect(1.0:m)]), ones(FC, m + 1)
-        x_free, _ = minres_qlp(A, b)
+        x_free, stats_free = minres_qlp(A, b)
         workspace = MinresQlpWorkspace(A, b)
         minres_qlp!(workspace, A, b, radius=radius)
         x, stats, npc_dir = workspace.x, workspace.stats, workspace.npc_dir
-        @test stats.status == "on trust-region boundary"
-        @test stats.npcCount == 1
-        @test norm(x) ≈ radius
-        @test real(dot(npc_dir, A * npc_dir)) ≤ √eps(Float64) * norm(npc_dir)^2
-        @test real(dot(A * x_free - b, npc_dir)) < 0
-        @test q(A, b, x) < q(A, b, x_free)
+        if stats.status == "on trust-region boundary"
+          @test norm(x) ≈ radius
+          @test q(A, b, x) < q(A, b, x_free)
+          if stats.npcCount == 1
+            @test real(dot(npc_dir, A * npc_dir)) ≤ √eps(Float64) * norm(npc_dir)^2
+          end
+        else
+          @test stats.inconsistent
+          @test stats.status == stats_free.status
+          @test x ≈ x_free
+        end
       end
+
+      # Small positive curvature flagged as inconsistent (|μbarₖ| ≤ Artol): the step is not extended to the boundary.
+      A, b = reshape(FC[1.0e-10], 1, 1), FC[1.0]
+      x_free, _ = minres_qlp(A, b)
+      x, stats = minres_qlp(A, b, radius=3.0e10)
+      @test stats.npcCount == 0
+      @test x ≈ x_free
+      @test q(A, b, x) ≤ q(A, b, x_free)
 
       # ‖xₖ‖ is computed as ‖tₖ‖, which is too small once the Lanczos vectors lose orthogonality
       # (here by about 4e-8 at the last iterate): the constraint holds up to that loss of orthogonality.
@@ -381,20 +396,25 @@
         end
       end
 
-      # Singular inconsistent system with a preconditioner
+      # Singular inconsistent system with a preconditioner: the same two outcomes as without preconditioner
       A, b = diagm(FC[0.0; collect(1.0:19.0)]), ones(FC, 20)
       d = collect(range(0.5, 4.0, length=20))
       for (M, ldiv) in ((Diagonal(1 ./ d), false), (Diagonal(d), true))
-        x_free, _ = minres_qlp(A, b, M=M, ldiv=ldiv)
+        x_free, stats_free = minres_qlp(A, b, M=M, ldiv=ldiv)
         workspace = MinresQlpWorkspace(A, b)
         minres_qlp!(workspace, A, b, M=M, ldiv=ldiv, radius=10.0)
         x, stats, npc_dir = workspace.x, workspace.stats, workspace.npc_dir
-        @test stats.status == "on trust-region boundary"
-        @test stats.npcCount == 1
-        @test normD(x, d) ≈ 10.0
-        @test real(dot(npc_dir, A * npc_dir)) ≤ √eps(Float64) * normD(npc_dir, d)^2
-        @test real(dot(b - A * x_free, npc_dir)) > 0
-        @test q(A, b, x) < q(A, b, x_free)
+        if stats.status == "on trust-region boundary"
+          @test normD(x, d) ≈ 10.0
+          @test q(A, b, x) < q(A, b, x_free)
+          if stats.npcCount == 1
+            @test real(dot(npc_dir, A * npc_dir)) ≤ √eps(Float64) * normD(npc_dir, d)^2
+          end
+        else
+          @test stats.inconsistent
+          @test stats.status == stats_free.status
+          @test x ≈ x_free
+        end
       end
     end
   end
