@@ -64,8 +64,8 @@ For an in-place variant that reuses memory across solves, see [`minres_qlp!`](@r
 If `radius > 0`:
  – if xₖ leaves the trust region, the solver returns the point where the segment from xₖ₋₁ to xₖ crosses the boundary;
  – if nonpositive curvature is detected at iteration k, the solver returns xₖ₋₁ + σd, where d is the (preconditioned) residual of xₖ₋₁ and σ > 0 is such that the point lies on the boundary (x₀ = 0). The direction d is stored in `workspace.npc_dir` and `stats.npcCount` is set to 1;
- – if the solver stops because the system is found inconsistent, the last column w̄ₖ of Wₖ satisfies ‖Aw̄ₖ‖ ≈ 0. The solver returns x + σd, where x is the point it would return without trust region (or xₖ₋₁ if xₖ leaves the trust region), d = ±w̄ₖ with the sign that makes q(x) = ½xᴴ(A + λI)x - bᴴx decrease along d, and σ ≥ 0 is such that the point lies on the boundary. The direction d is stored in `workspace.npc_dir` and `stats.npcCount` is set to 1;
- – in these three cases, `stats.status` is set to "on trust-region boundary".
+ – in both cases, `stats.status` is set to "on trust-region boundary".
+ Otherwise, the solver returns the same point as without trust region. When the system is found inconsistent, Tₖ is nearly singular and the last coefficient of xₖ is large, so xₖ often leaves the trust region and the first case applies.
  ‖xₖ‖ is computed as ‖tₖ‖, where xₖ = Wₖtₖ (Choi, Paige and Saunders, 2011). This is exact as long as the Lanczos vectors are orthonormal, so the constraint holds up to the loss of orthogonality.
  `radius > 0` cannot be combined with `linesearch` or with a warm start;
 * `λ`: regularization parameter;
@@ -561,33 +561,16 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
       kaxpy!(n, τₖ, wₖ, x)
     end
 
-    if radius > 0
-      if inconsistent
-        # The solver stopped because Tₖ is numerically singular. Since AWₖ = Vₖ₊₁Qₖᴴ[Lₖ; 0] and the last column of Lₖ
-        # is μbarₖeₖ, ‖Aw̄ₖ‖ = |μbarₖ| ≈ 0: w̄ₖ is a direction of zero curvature, and q(x + σd) ≈ q(x) - σRe⟨b, d⟩ for d = ±w̄ₖ.
-        # With the sign such that Re⟨b, d⟩ > 0, q decreases linearly along d, so the step goes to the boundary.
-        # In exact arithmetic this zero curvature is detected by the test cγ ≥ 0, but in floating point cγ = ±O(ε).
-        if on_boundary
-          kcopy!(n, x, M⁻¹vₖ₋₁)  # xₖ is outside the trust region: start from xₖ₋₁
-          x₀Norm = xₖ₋₁Norm
-        else
-          x₀Norm = min(hypot(xNorm_settled, τₖ₋₁), xₖNorm)  # x = settled part + τₖ₋₁wₖ₋₁ since τₖwₖ was not added
-        end
-        kcopy!(n, npc_dir, wₖ)
-        kdotr(n, b, wₖ) < 0 && kscal!(n, -one(FC), npc_dir)
-        stats.npcCount = 1
-        on_boundary = true
-        σ = maximum(to_boundary(n, x, npc_dir, p, radius; xNorm2 = x₀Norm * x₀Norm, M = M, ldiv = !ldiv))
-        kaxpy!(n, σ, npc_dir, x)  # A(±w̄ₖ) ≈ 0 leaves the residual unchanged
-      elseif on_boundary
-        # x ← xₖ₋₁ + σ(xₖ - xₖ₋₁) on the boundary, with xₖ₋₁ stored in M⁻¹vₖ₋₁ and ‖xₖ₋₁‖ = ‖tₖ₋₁‖ ≤ radius
-        xₖ₋₁ = M⁻¹vₖ₋₁
-        kaxpy!(n, -one(FC), xₖ₋₁, x)
-        σ = maximum(to_boundary(n, xₖ₋₁, x, p, radius; xNorm2 = xₖ₋₁Norm * xₖ₋₁Norm, M = M, ldiv = !ldiv))
-        kaxpby!(n, one(FC), xₖ₋₁, σ, x)
-        # (1 - σ)rₖ₋₁ + σrₖ with ⟨rₖ₋₁, rₖ⟩ = ‖rₖ‖²
-        history && (rNorms[end] = sqrt((1 - σ)^2 * rNorms[end-1]^2 + σ * (2 - σ) * rNorms[end]^2))
-      end
+    if on_boundary
+      # x ← xₖ₋₁ + σ(xₖ - xₖ₋₁) on the boundary, with xₖ₋₁ stored in M⁻¹vₖ₋₁ and ‖xₖ₋₁‖ = ‖tₖ₋₁‖ ≤ radius.
+      # If the system was also found inconsistent at this iteration, the last term of xₖ was not added above.
+      inconsistent && kaxpy!(n, τₖ, wₖ, x)
+      xₖ₋₁ = M⁻¹vₖ₋₁
+      kaxpy!(n, -one(FC), xₖ₋₁, x)
+      σ = maximum(to_boundary(n, xₖ₋₁, x, p, radius; xNorm2 = xₖ₋₁Norm * xₖ₋₁Norm, M = M, ldiv = !ldiv))
+      kaxpby!(n, one(FC), xₖ₋₁, σ, x)
+      # (1 - σ)rₖ₋₁ + σrₖ with ⟨rₖ₋₁, rₖ⟩ = ‖rₖ‖²
+      history && (rNorms[end] = sqrt((1 - σ)^2 * rNorms[end-1]^2 + σ * (2 - σ) * rNorms[end]^2))
     end
 
     # Termination status
