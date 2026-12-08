@@ -58,6 +58,52 @@
       @test(Aresid ≤ minres_qlp_tol)
       @test stats.inconsistent
 
+      # Lanczos breakdown before the tolerance is reached on a nonsingular system:
+      # the system is consistent and the solution is returned.
+      A, b = diagm(FC[1.0e-2, 1.0, 1.0e2]), ones(FC, 3)
+      (x, stats) = minres_qlp(A, b, atol=0.0, rtol=1.0e-12)
+      @test !stats.inconsistent
+      @test stats.solved
+      @test x ≈ A \ b
+
+      # Lanczos breakdown on a singular inconsistent system: minimum-norm least-squares solution.
+      A, b = diagm(FC[0.0; collect(1.0:19.0)]), ones(FC, 20)
+      (x, stats) = minres_qlp(A, b, atol=0.0, rtol=1.0e-12)
+      @test stats.inconsistent
+      @test x ≈ pinv(Matrix(A)) * b
+
+      # The decision does not depend on the scaling of b.
+      A = diagm(FC[1.0e-2, 1.0, 1.0e2])
+      for scale in (1.0e-8, 1.0e8)
+        b = scale * ones(FC, 3)
+        (x, stats) = minres_qlp(A, b, atol=0.0, rtol=1.0e-12)
+        @test !stats.inconsistent
+        @test stats.solved
+        @test x ≈ A \ b
+      end
+
+      # With a preconditioner, ‖rₖ‖, ‖A‖ and ‖xₖ‖ are all measured in the preconditioned norms.
+      b = ones(FC, 3)
+      (x, stats) = minres_qlp(A, b, M=Diagonal([2.0, 0.5, 3.0]), atol=0.0, rtol=1.0e-12)
+      @test !stats.inconsistent
+      @test stats.solved
+      @test x ≈ A \ b
+
+      # βₖ₊₁ ≤ btol but βₖ₊₁ is not small relative to ‖A‖: the system is not declared consistent,
+      # and the result does not depend on the scaling of b.
+      A, b = FC[1.0e-4 1.0e-13; 1.0e-13 2.0e-22], FC[1.0, 0.0]
+      (x₁, stats₁) = minres_qlp(A, b, atol=0.0, rtol=1.0e-12)
+      (x₂, stats₂) = minres_qlp(A, 1.0e8 * b, atol=0.0, rtol=1.0e-12)
+      @test stats₁.inconsistent == stats₂.inconsistent
+      @test stats₁.solved == stats₂.solved
+      @test x₂ ≈ 1.0e8 * x₁
+
+      # Singular inconsistent system with ‖A‖ < btol: it must not be reported as solved.
+      A, b = diagm(FC[0.0, 1.0e-13]), fill(FC(1.0e-10), 2)
+      (x, stats) = minres_qlp(A, b, atol=0.0, rtol=1.0e-12)
+      @test !stats.solved
+      @test stats.inconsistent
+
       # Shifted system
       A, b = symmetric_indefinite(FC=FC)
       λ = 2.0
