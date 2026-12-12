@@ -1,4 +1,4 @@
-# solver_table.jl — single source of truth for the LibKrylov solver list.
+# List of the solvers exposed by LibKrylov.
 # Included by both generate_stores.jl and generate_header.jl.
 #
 # Each entry: (c_name, workspace_type_name, enum_constant)
@@ -41,7 +41,7 @@ const SOLVERS = [
   ("minares",    "MinaresWorkspace",  "KRYLOV_MINARES"),
 ]
 
-# Block Krylov solvers — a separate, matrix-based API (m×p block right-hand side).
+# Block Krylov solvers, with their own API (m×p block of right-hand sides).
 # Each entry: (c_name, workspace_type_name, enum_constant).
 # The enum value equals the 0-based index in this list.
 const BLOCK_SOLVERS = [

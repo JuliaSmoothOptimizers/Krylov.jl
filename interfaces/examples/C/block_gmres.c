@@ -1,17 +1,9 @@
 /*
- * block_gmres.c — solve A X = B with several right-hand sides at once.
+ * Solve A X = B for 3 right-hand sides at once with block GMRES.
+ * A = tridiag(-1, 8, -1) and the blocks are stored by columns.
+ * Replace KRYLOV_BLOCK_GMRES with KRYLOV_BLOCK_MINRES to use block MINRES.
  *
- * A = tridiag(-1, 8, -1) (SPD),  B = A * X_true  with independent columns.
- * Blocks are n x p, column-major.  Switch KRYLOV_BLOCK_GMRES to
- * KRYLOV_BLOCK_MINRES below to use block MINRES on the same system.
- *
- * Compile (after building libkrylov — see interfaces/README.md):
- *   gcc -o block_gmres interfaces/examples/C/block_gmres.c \
- *       -I interfaces/build/include interfaces/build/lib/libkrylov.so \
- *       -Wl,-rpath,'$ORIGIN/../lib/julia' -lm
- *
- * Expected output:
- *   Block solved: yes   niter: ...   max error: ...
+ * Build with the commands of docs/src/interfaces/building.md.
  */
 
 #include <math.h>
@@ -24,7 +16,7 @@
 #define P 3     /* number of right-hand sides (block width) */
 
 /* Block matvec:  Y = A * X  for a block of p columns (column-major). */
-static void block_A(const void *Xv, void *Yv, int p, void *userdata)
+static int block_A(const void *Xv, void *Yv, int64_t p, void *userdata)
 {
   const double *X = (const double *)Xv;
   double       *Y = (double *)Yv;
@@ -38,6 +30,7 @@ static void block_A(const void *Xv, void *Yv, int p, void *userdata)
       if (i < n - 1) y[i] -= x[i+1];
     }
   }
+  return 0;
 }
 
 int main(void)
@@ -54,7 +47,7 @@ int main(void)
   block_A(Xtrue, B, p, &n);
 
   /* Create a block workspace, solve, retrieve the n x p solution block. */
-  void *ws = NULL;
+  KrylovBlockWorkspace *ws = NULL;
   krylov_block_workspace_create(KRYLOV_BLOCK_GMRES, n, n, p,
                                 KRYLOV_FLOAT64, KRYLOV_CPU, NULL, &ws);
 

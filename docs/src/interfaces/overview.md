@@ -1,44 +1,53 @@
 # [C and Fortran interfaces](@id overview-interfaces)
 
 !!! warning "Prototype"
-    This interface is still in early development. Not all Krylov.jl features are exposed yet (for example shifts and GPU devices). The API may change in future releases.
+    This interface is still in early development. Not all Krylov.jl features are exposed yet, for example CG-Lanczos with several shifts or GPU devices. The API may change in future releases.
 
-Krylov.jl ships `libkrylov`, a native shared library that exposes its solvers to languages that can call C code.
+Krylov.jl provides `libkrylov`, a shared library that exposes its solvers to C, Fortran, and any language that can call C functions.
 
-Pre-built artifacts for Linux (x86-64, aarch64), macOS (arm64, x86-64) and Windows (x86-64) are available on the [Releases](https://github.com/JuliaSmoothOptimizers/Krylov.jl/releases) page.
-To build the library yourself, see [Building libkrylov](@ref building-libkrylov).
+Pre-built bundles for Linux (x86-64, aarch64), macOS (arm64, x86-64) and Windows (x86-64) are attached to every [release](https://github.com/JuliaSmoothOptimizers/Krylov.jl/releases).
+[Building libkrylov](@ref building-libkrylov) explains how to compile a program against a bundle, and how to build the library from source.
 
 ## How it works
 
-`libkrylov` is the whole of Krylov.jl compiled ahead of time into a shared library, with the Julia runtime embedded in the bundle.
-From the caller's point of view it is an ordinary C library.
-There is no Julia process to start and no `.jl` file to ship, only `libkrylov.so` (or `.dylib` / `.dll`) and the two headers `krylov.h` / `krylov.f90`.
+`libkrylov` is Krylov.jl compiled ahead of time into a shared library, which ships with the Julia runtime it needs.
+For the caller, it behaves like any C library. There is no Julia process to start and no Julia code to distribute.
+A program only needs the bundle, which contains the library and the headers (`krylov.h` for C and `krylov.f90` for Fortran).
+Since the bundle contains the Julia runtime, a process cannot load `libkrylov` inside a Julia session or next to another library compiled with `juliac` (see [One Julia runtime per process](@ref ref-errors)).
 
-The design rests on three ideas:
+### Workspaces
 
-- **Opaque workspace handle.** `krylov_workspace_create` allocates a *typed* Krylov workspace and hands back a `void *`. The workspace holds all the internal vectors a solver needs. You never dereference the pointer; you pass it to the other functions. The library keeps it alive (rooted against the Julia garbage collector) until you call `krylov_workspace_free`.
+`krylov_workspace_create` allocates a workspace for one solver and one precision, and returns it as an opaque `KrylovWorkspace *` handle.
+The workspace holds all the vectors that the solver needs, and the code that runs the solve is compiled for this precision.
+Do not dereference the handle. Pass it to the other functions of the library, and release it with `krylov_workspace_free`.
+Until then, the library keeps the workspace alive and protects it from the Julia garbage collector.
 
-- **Matrix-free by callbacks.** Krylov methods only touch the operator through products `A * x` (and possibly `Aᴴ * x` or `M⁻¹ * x`). You never pass a matrix. You pass C function pointers that compute those products. The same interface drives a dense matrix, a sparse matrix, a stencil, or a fully matrix-free operator, in any language with a C ABI.
+### Callbacks
 
-- **Concrete types, no dynamic dispatch.** A workspace is created for one `(solver, precision)` pair. Every product, dot, and axpy then runs through statically-typed, fully specialised Julia code.
+A Krylov method only accesses the operator through products such as `A * x`, `Aᴴ * x` or `M⁻¹ * x`.
+The library therefore never receives a matrix. Instead, you provide C functions that compute these products and return `0`.
+The operator can be a dense or sparse matrix, a stencil, or any matrix-free operator.
 
-The lifecycle is always the same, regardless of the solver:
+### Usage
 
-1. **Create** a workspace with `krylov_workspace_create`.
-2. **Solve** with `krylov_solve`, passing matrix-vector product callbacks.
-3. **Retrieve** the solution with `krylov_get_x` (and `krylov_get_y` for two-solution solvers).
-4. **Free** the workspace with `krylov_workspace_free`.
+Every solver is used in the same four steps:
 
-## Quickstart
+1. Create a workspace with `krylov_workspace_create`.
+2. Solve with `krylov_solve`, passing the callbacks.
+3. Copy the solution with `krylov_get_x`, and `krylov_get_y` for the solvers that compute two solutions.
+4. Release the workspace with `krylov_workspace_free`.
 
-A complete C program solving a small SPD system with CG (the Fortran equivalent is on the [Fortran interface](@ref fortran-interface) page):
+## [Quickstart](@id quickstart-interfaces)
+
+The following C program solves a small symmetric positive definite system with CG.
+The [Fortran interface](@ref fortran-interface) page shows the same program in Fortran, and [`examples/C/basic_cg.c`](https://github.com/JuliaSmoothOptimizers/Krylov.jl/blob/main/interfaces/examples/C/basic_cg.c) is a longer version that prints the elapsed time.
 
 ```c
 #include <stdio.h>
 #include "krylov.h"
 
 /* y = A*x for A = tridiag(-1, 2, -1); userdata carries the dimension n */
-static void matvec_A(const void *xv, void *yv, void *userdata)
+static int matvec_A(const void *xv, void *yv, void *userdata)
 {
   const double *x = (const double *)xv;
   double       *y = (double *)yv;
@@ -48,20 +57,30 @@ static void matvec_A(const void *xv, void *yv, void *userdata)
     if (i > 0)     y[i] -= x[i-1];
     if (i < n - 1) y[i] -= x[i+1];
   }
+  return 0;
 }
 
 int main(void)
 {
   int n = 5;
   double b[5] = {1, 0, 0, 0, 1}, x[5];
+  KrylovWorkspace *ws = NULL;
 
-  void *ws = NULL;
-  krylov_workspace_create(KRYLOV_CG, n, n, KRYLOV_FLOAT64, KRYLOV_CPU, NULL, &ws);
-  krylov_solve(ws, matvec_A, NULL, NULL, NULL, b, NULL, &n, NULL);  /* NULL opts = defaults */
+  if (krylov_workspace_create(KRYLOV_CG, n, n, KRYLOV_FLOAT64, KRYLOV_CPU, NULL, &ws) != 0)
+    return 1;
+
+  /* NULL options: default tolerances */
+  if (krylov_solve(ws, matvec_A, NULL, NULL, NULL, b, NULL, &n, NULL) != 0) {
+    krylov_workspace_free(ws);
+    return 1;
+  }
   krylov_get_x(ws, x, n);
 
   printf("converged: %s   niter: %d\n",
          krylov_is_solved(ws) ? "yes" : "no", krylov_niter(ws));
+  for (int i = 0; i < n; i++) printf(" %.2f", x[i]);
+  printf("\n");
+
   krylov_workspace_free(ws);
   return 0;
 }
@@ -69,14 +88,6 @@ int main(void)
 
 ## Where to go next
 
-The [Reference](@ref reference-interfaces) page documents the full API:
-
-- [API overview](@ref ref-api-overview), the complete list of functions, and the [workspace lifetime](@ref ref-lifetime).
-- [The matvec callbacks](@ref ref-callbacks), how the operator and preconditioners are passed.
-- [Data types and precision](@ref ref-datatypes).
-- [Choosing a solver](@ref ref-choosing): does it need the adjoint, a second right-hand side, or produce a second solution?
-- [Options](@ref ref-options) and [return codes](@ref ref-return-codes).
-- [Error handling and safety](@ref ref-errors), including thread safety.
-- [Warm start](@ref ref-warm-start), [preconditioning](@ref ref-preconditioning), and [block Krylov solvers](@ref ref-block).
-
-For runnable programs, see the [C interface](@ref c-interface) and [Fortran interface](@ref fortran-interface) pages.
+The [Reference](@ref reference-interfaces) page documents the whole API.
+The [C interface](@ref c-interface) and [Fortran interface](@ref fortran-interface) pages contain longer programs, with preconditioners, least-squares problems and block solvers.
+[Building libkrylov](@ref building-libkrylov) explains how to compile them.

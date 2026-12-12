@@ -19,6 +19,7 @@ jobs:
   test:
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.experimental == true }}
     strategy:
       fail-fast: false
       matrix:
@@ -42,7 +43,7 @@ jobs:
             libdir:  lib
 
           - label:   macos-x86_64
-            runner:  macos-15-intel
+            runner:  macos-26-intel
             juliac:  juliac
             lib:     libkrylov.dylib
             libdir:  lib
@@ -53,34 +54,26 @@ jobs:
             lib:     libkrylov.dll
             libdir:  bin
 
+          # Early warning: the development version of JuliaC. Allowed to fail;
+          # the other jobs use the pinned version in interfaces/JULIAC_VERSION.
+          - label:   linux-x86_64 (JuliaC main)
+            runner:  ubuntu-latest
+            juliac:  juliac
+            lib:     libkrylov.so
+            libdir:  lib
+            juliac_rev: main
+            experimental: true
+
     steps:
       - uses: actions/checkout@v7
 
       # -----------------------------------------------------------------------
-      # The C (krylov.h) and Fortran (krylov.f90) headers each expose the
-      # Krylov.jl version as three integers (MAJOR/MINOR/PATCH). Verify the
-      # committed headers match Project.toml so a version bump can never ship with
-      # a stale header. Runs before any build step so it validates exactly what is
-      # committed.
+      # The committed headers krylov.h and krylov.f90 must carry the version of
+      # Project.toml. Runs before the build so that it checks what is committed.
       # -----------------------------------------------------------------------
-      - name: Check header versions match Project.toml
+      - name: Check header versions
         shell: bash
-        run: |
-          ver=$(grep -E '^version\s*=' Project.toml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
-          IFS=. read -r major minor patch <<< "$ver"
-          echo "Project.toml version: $ver  (major=$major minor=$minor patch=$patch)"
-          fail=0
-          check() {  # check <file> <line-must-contain>
-            grep -Fq "$2" "$1" || { echo "::error file=$1::expected '$2' (Project.toml is $ver)"; fail=1; }
-          }
-          check interfaces/include/krylov.h   "#define KRYLOV_VERSION_MAJOR $major"
-          check interfaces/include/krylov.h   "#define KRYLOV_VERSION_MINOR $minor"
-          check interfaces/include/krylov.h   "#define KRYLOV_VERSION_PATCH $patch"
-          check interfaces/include/krylov.f90 "KRYLOV_VERSION_MAJOR = $major"
-          check interfaces/include/krylov.f90 "KRYLOV_VERSION_MINOR = $minor"
-          check interfaces/include/krylov.f90 "KRYLOV_VERSION_PATCH = $patch"
-          [ "$fail" -eq 0 ] && echo "Header versions match Project.toml ($ver)."
-          exit $fail
+        run: bash interfaces/scripts/check_versions.sh headers interfaces/include
 
       - uses: julia-actions/setup-julia@v3
         with:
@@ -96,17 +89,43 @@ jobs:
           compiler: 'gcc'
           version: '14'
 
+      # pkg-config and CMake are needed by the tests of run_bundle_tests.sh.
+      # On Windows, pkgconf comes from the MSYS2 installation of the runner.
+      - name: Install pkg-config and CMake
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              # libopenblas64-0-pthread (ILP64) and libblas3 (LP64) are used by test_lbt.c.
+              sudo apt-get update
+              sudo apt-get install -y pkg-config cmake libopenblas64-0-pthread libblas3 ;;
+            macOS)
+              command -v pkg-config > /dev/null || brew install pkgconf ;;
+            Windows)
+              C:/msys64/usr/bin/bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-pkgconf"
+              echo "PKG_CONFIG=C:/msys64/mingw64/bin/pkgconf.exe" >> "$GITHUB_ENV" ;;
+          esac
+          cmake --version
+
       # -----------------------------------------------------------------------
       # Install JuliaC.jl (provides the juliac CLI)
       # -----------------------------------------------------------------------
+      # The version is pinned in interfaces/JULIAC_VERSION (shared with the
+      # release workflow); the matrix can override it with juliac_rev.
       - name: Install JuliaC.jl
         shell: bash
+        env:
+          JULIAC_REV: ${{ matrix.juliac_rev }}
         run: |
-          julia --startup-file=no -e "
+          rev="${JULIAC_REV:-$(tr -d '[:space:]' < interfaces/JULIAC_VERSION)}"
+          echo "Installing JuliaC.jl $rev"
+          julia --startup-file=no -e '
             import Pkg
-            Pkg.Registry.add(\"General\")
-            Pkg.Apps.add(url=\"https://github.com/JuliaLang/JuliaC.jl\", rev=\"v0.3.10\")
-          "
+            Pkg.Registry.add("General")
+            Pkg.Apps.add(url="https://github.com/JuliaLang/JuliaC.jl", rev=ARGS[1])
+          ' "$rev"
 
       - name: Add juliac to PATH
         shell: bash
@@ -152,19 +171,50 @@ jobs:
             interfaces/src/LibKrylov.jl
 
       # -----------------------------------------------------------------------
-      # Generate the C header
+      # Drop bundled files that libkrylov never loads, exactly like the release
+      # workflow. Done before the self-containment checks so that a removed
+      # library still imported by a bundled binary is reported as a leak.
       # -----------------------------------------------------------------------
-      - name: Generate krylov.h
+      - name: Prune unused libraries from the bundle
+        shell: bash
+        run: bash interfaces/scripts/prune_bundle.sh interfaces/build
+
+      # -----------------------------------------------------------------------
+      # Generate the C and Fortran headers
+      # -----------------------------------------------------------------------
+      - name: Generate krylov.h and krylov.f90
         shell: bash
         run: julia --startup-file=no --project=. interfaces/scripts/generate_header.jl
 
+      # The committed headers must be the generated ones: after changing the
+      # API, a solver or the version, run generate_header.jl and commit.
+      - name: Check that the committed headers are up to date
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          if ! git diff --exit-code -- interfaces/include; then
+            echo "::error::interfaces/include is out of date: run julia --project=. interfaces/scripts/generate_header.jl and commit the result"
+            exit 1
+          fi
+
+      # Same headers and pkg-config / CMake files as the release archives.
+      - name: Install headers and package files into bundle
+        shell: bash
+        run: bash interfaces/scripts/install_package_files.sh interfaces/build
+
+      # Headers, krylov.pc, CMake package and krylov_get_version() must all
+      # carry the version of Project.toml.
+      - name: Check bundle versions
+        shell: bash
+        run: bash interfaces/scripts/check_versions.sh bundle interfaces/build "${{ matrix.libdir }}/${{ matrix.lib }}"
+
       # -----------------------------------------------------------------------
       # Verify the bundle is self-contained.
-      # Linux uses a dynamic check: run an example with ONLY the bundle on the
+      # Linux uses a dynamic check: run an example with only the bundle on the
       # library path (no system Julia), so a missing dlopen'd dependency makes it
       # fail. macOS/Windows can't isolate reliably via env vars (SIP strips
       # DYLD_*, Windows always searches system dirs), so they use a STATIC check
-      # that inspects the shipped binaries directly — see the steps below.
+      # that inspects the shipped binaries directly, see the steps below.
       # -----------------------------------------------------------------------
       - name: Verify bundle is self-contained (Linux)
         if: runner.os == 'Linux'
@@ -211,7 +261,7 @@ jobs:
             done
           done
           if [ -s leaks.txt ]; then
-            echo "::error::macOS bundle is NOT self-contained"; sort -u leaks.txt; exit 1
+            echo "::error::macOS bundle is not self-contained"; sort -u leaks.txt; exit 1
           fi
           echo "macOS bundle is self-contained"
 
@@ -240,13 +290,13 @@ jobs:
             done
           done
           if [ -s leaks.txt ]; then
-            echo "::error::Windows bundle is NOT self-contained"; sort -u leaks.txt; exit 1
+            echo "::error::Windows bundle is not self-contained"; sort -u leaks.txt; exit 1
           fi
           echo "Windows bundle is self-contained"
 
       # -----------------------------------------------------------------------
       # Run the Julia test suite (all solvers × 4 precisions)
-      # Loads LibKrylov.jl as a plain Julia module — no dlopen of libkrylov.so.
+      # Loads LibKrylov.jl as a plain Julia module, without libkrylov.so.
       # Loading a juliac-compiled lib from within Julia would trigger a second
       # runtime via ijl_adopt_thread and crash; the C/Fortran tests cover the
       # compiled library from native processes.
@@ -254,248 +304,30 @@ jobs:
       - name: Run Julia tests
         shell: bash
         run: |
-          julia --startup-file=no --project=. interfaces/test/test_libkrylov.jl
+          julia --startup-file=no --project=. --threads=4 interfaces/test/test_libkrylov.jl
 
       # -----------------------------------------------------------------------
-      # Build and run the C smoke test (basic_cg example)
+      # Build and run the C and Fortran examples and tests against the bundle,
+      # and check that it can be consumed through pkg-config and CMake. The same
+      # script tests the published archives in release-libkrylov.yml.
       # -----------------------------------------------------------------------
-      - name: Build C example
+      - name: Run C, Fortran, pkg-config and CMake tests
+        timeout-minutes: 30
         shell: bash
         run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          gcc -o interfaces/build/basic_cg interfaces/examples/C/basic_cg.c \
-              -I interfaces/include \
-              "$LIBPATH/${{ matrix.lib }}"
-
-      - name: Run C example
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          export PATH="$LIBPATH:$PATH"
-          export LD_LIBRARY_PATH="$LIBPATH:${LD_LIBRARY_PATH:-}"
-          export DYLD_LIBRARY_PATH="$LIBPATH:${DYLD_LIBRARY_PATH:-}"
-          actual=$(interfaces/build/basic_cg)
-          echo "$actual"
-          echo "$actual" | grep -q "Solved: yes"
-          echo "$actual" | grep -q "x = \[ 1.00 1.00 1.00 1.00 1.00 \]"
-
-      # -----------------------------------------------------------------------
-      # Build and run the C block example (block_gmres)
-      # -----------------------------------------------------------------------
-      - name: Build C example (block)
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          gcc -o interfaces/build/block_gmres interfaces/examples/C/block_gmres.c \
-              -I interfaces/include \
-              "$LIBPATH/${{ matrix.lib }}" -lm
-
-      - name: Run C example (block)
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          export PATH="$LIBPATH:$PATH"
-          export LD_LIBRARY_PATH="$LIBPATH:${LD_LIBRARY_PATH:-}"
-          export DYLD_LIBRARY_PATH="$LIBPATH:${DYLD_LIBRARY_PATH:-}"
-          actual=$(interfaces/build/block_gmres)
-          echo "$actual"
-          echo "$actual" | grep -q "Block solved: yes"
-
-      # -----------------------------------------------------------------------
-      # Build and run the C preconditioning example (Jacobi-preconditioned CG)
-      # -----------------------------------------------------------------------
-      - name: Build C example (preconditioning)
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          gcc -o interfaces/build/preconditioning interfaces/examples/C/preconditioning.c \
-              -I interfaces/include \
-              "$LIBPATH/${{ matrix.lib }}"
-
-      - name: Run C example (preconditioning)
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          export PATH="$LIBPATH:$PATH"
-          export LD_LIBRARY_PATH="$LIBPATH:${LD_LIBRARY_PATH:-}"
-          export DYLD_LIBRARY_PATH="$LIBPATH:${DYLD_LIBRARY_PATH:-}"
-          actual=$(interfaces/build/preconditioning)
-          echo "$actual"
-          echo "$actual" | grep -q "Solved: yes"
-          echo "$actual" | grep -q "x = \[ 1.00 1.00 1.00 1.00 1.00 1.00 1.00 1.00 \]"
-
-      # -----------------------------------------------------------------------
-      # Build and run the C least-squares example (rectangular LSQR with adjoint)
-      # -----------------------------------------------------------------------
-      - name: Build C example (least-squares)
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          gcc -o interfaces/build/least_squares interfaces/examples/C/least_squares.c \
-              -I interfaces/include \
-              "$LIBPATH/${{ matrix.lib }}"
-
-      - name: Run C example (least-squares)
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          export PATH="$LIBPATH:$PATH"
-          export LD_LIBRARY_PATH="$LIBPATH:${LD_LIBRARY_PATH:-}"
-          export DYLD_LIBRARY_PATH="$LIBPATH:${DYLD_LIBRARY_PATH:-}"
-          actual=$(interfaces/build/least_squares)
-          echo "$actual"
-          echo "$actual" | grep -q "Solved: yes"
-          echo "$actual" | grep -q "x = \[ 1.00 2.00 3.00 \]"
-
-      # -----------------------------------------------------------------------
-      # Build and run the C full test (all solvers)
-      # -----------------------------------------------------------------------
-      - name: Build C test (all solvers)
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          # -lm is implicit on Windows (CRT), harmless flag on Linux/macOS
-          gcc -O2 -o interfaces/build/test_all_solvers_c \
-              interfaces/test/C/test_all_solvers.c \
-              -I interfaces/include \
-              "$LIBPATH/${{ matrix.lib }}" \
-              -lm
-
-      - name: Run C test (all solvers)
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          export PATH="$LIBPATH:$PATH"
-          export LD_LIBRARY_PATH="$LIBPATH:${LD_LIBRARY_PATH:-}"
-          export DYLD_LIBRARY_PATH="$LIBPATH:${DYLD_LIBRARY_PATH:-}"
-          interfaces/build/test_all_solvers_c
-
-      # -----------------------------------------------------------------------
-      # Build and run the C behavioural test (options, preconditioner,
-      # warm start, error codes, reuse, Float32)
-      # -----------------------------------------------------------------------
-      - name: Build C test (API behaviour)
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          gcc -O2 -o interfaces/build/test_api_c \
-              interfaces/test/C/test_api.c \
-              -I interfaces/include \
-              "$LIBPATH/${{ matrix.lib }}" \
-              -lm
-
-      - name: Run C test (API behaviour)
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          export PATH="$LIBPATH:$PATH"
-          export LD_LIBRARY_PATH="$LIBPATH:${LD_LIBRARY_PATH:-}"
-          export DYLD_LIBRARY_PATH="$LIBPATH:${DYLD_LIBRARY_PATH:-}"
-          interfaces/build/test_api_c
-
-      # -----------------------------------------------------------------------
-      # Build and run the C block test (block_gmres / block_minres)
-      # -----------------------------------------------------------------------
-      - name: Build C test (block solvers)
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          gcc -O2 -o interfaces/build/test_block_c \
-              interfaces/test/C/test_block.c \
-              -I interfaces/include \
-              "$LIBPATH/${{ matrix.lib }}" \
-              -lm
-
-      - name: Run C test (block solvers)
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          export PATH="$LIBPATH:$PATH"
-          export LD_LIBRARY_PATH="$LIBPATH:${LD_LIBRARY_PATH:-}"
-          export DYLD_LIBRARY_PATH="$LIBPATH:${DYLD_LIBRARY_PATH:-}"
-          interfaces/build/test_block_c
-
-      # -----------------------------------------------------------------------
-      # Build and run the Fortran smoke test (basic_cg example)
-      # -----------------------------------------------------------------------
-      - name: Build Fortran example
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          gfortran -o interfaces/build/basic_cg_fortran \
-              interfaces/examples/Fortran/basic_cg.f90 \
-              "$LIBPATH/${{ matrix.lib }}"
-
-      - name: Run Fortran example
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          export PATH="$LIBPATH:$PATH"
-          export LD_LIBRARY_PATH="$LIBPATH:${LD_LIBRARY_PATH:-}"
-          export DYLD_LIBRARY_PATH="$LIBPATH:${DYLD_LIBRARY_PATH:-}"
-          actual=$(interfaces/build/basic_cg_fortran)
-          echo "$actual"
-          echo "$actual" | grep -q "Solved: T"
-          echo "$actual" | grep -q "1.00"
-
-      # -----------------------------------------------------------------------
-      # Build and run the Fortran block example (block_gmres)
-      # -----------------------------------------------------------------------
-      - name: Build Fortran example (block)
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          gfortran -o interfaces/build/block_gmres_fortran \
-              interfaces/examples/Fortran/block_gmres.f90 \
-              "$LIBPATH/${{ matrix.lib }}"
-
-      - name: Run Fortran example (block)
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          export PATH="$LIBPATH:$PATH"
-          export LD_LIBRARY_PATH="$LIBPATH:${LD_LIBRARY_PATH:-}"
-          export DYLD_LIBRARY_PATH="$LIBPATH:${DYLD_LIBRARY_PATH:-}"
-          actual=$(interfaces/build/block_gmres_fortran)
-          echo "$actual"
-          echo "$actual" | grep -q "Block solved: T"
-
-      # -----------------------------------------------------------------------
-      # Build and run the Fortran full test (all solvers)
-      # -----------------------------------------------------------------------
-      - name: Build Fortran test (all solvers)
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          gfortran -O2 -o interfaces/build/test_all_solvers_fortran \
-              interfaces/test/Fortran/test_all_solvers.f90 \
-              "$LIBPATH/${{ matrix.lib }}"
-
-      - name: Run Fortran test (all solvers)
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          export PATH="$LIBPATH:$PATH"
-          export LD_LIBRARY_PATH="$LIBPATH:${LD_LIBRARY_PATH:-}"
-          export DYLD_LIBRARY_PATH="$LIBPATH:${DYLD_LIBRARY_PATH:-}"
-          interfaces/build/test_all_solvers_fortran
-
-      # -----------------------------------------------------------------------
-      # Build and run the Fortran block test (block_gmres / block_minres)
-      # -----------------------------------------------------------------------
-      - name: Build Fortran test (block solvers)
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          gfortran -O2 -o interfaces/build/test_block_fortran \
-              interfaces/test/Fortran/test_block.f90 \
-              "$LIBPATH/${{ matrix.lib }}"
-
-      - name: Run Fortran test (block solvers)
-        shell: bash
-        run: |
-          LIBPATH="$(pwd)/interfaces/build/${{ matrix.libdir }}"
-          export PATH="$LIBPATH:$PATH"
-          export LD_LIBRARY_PATH="$LIBPATH:${LD_LIBRARY_PATH:-}"
-          export DYLD_LIBRARY_PATH="$LIBPATH:${DYLD_LIBRARY_PATH:-}"
-          interfaces/build/test_block_fortran
+          # Other BLAS libraries tried by test_lbt.c, when the runner has them.
+          case "$RUNNER_OS" in
+            Linux)
+              triplet="$(gcc -print-multiarch)"
+              export KRYLOV_TEST_ILP64_BLAS="/usr/lib/$triplet/openblas64-pthread/libopenblas64.so.0"
+              export KRYLOV_TEST_LP64_BLAS="/usr/lib/$triplet/libblas.so.3" ;;
+            macOS)
+              # libblastrampoline does not detect the ILP64 interface of
+              # Accelerate here: the test only checks that the solves work,
+              # whether krylov_lbt_forward accepts or refuses it.
+              export KRYLOV_TEST_OTHER_BLAS="/System/Library/Frameworks/Accelerate.framework/Versions/A/Accelerate"
+              export KRYLOV_TEST_OTHER_SUFFIX='$NEWLAPACK$ILP64' ;;
+          esac
+          bash interfaces/scripts/run_bundle_tests.sh \
+            interfaces/build \
+            "${{ matrix.libdir }}/${{ matrix.lib }}"

@@ -1,4 +1,4 @@
-# test_libkrylov.jl — validates the C interface logic by loading LibKrylov.jl as a
+# Tests the logic of the C interface by loading LibKrylov.jl as a
 # regular Julia module and calling its @ccallable functions directly.
 #
 # This avoids loading the juliac-compiled libkrylov.so from within a Julia
@@ -56,12 +56,12 @@ const KRYLOV_COMPLEX64 = Cint(3)
 # KrylovDeviceType
 const KRYLOV_CPU = Cint(0)
 
-# KrylovSolverType — derived from solver_table.jl (single source of truth)
+# KrylovSolverType, from solver_table.jl
 for (si, (cname, _, enum_name)) in enumerate(SOLVERS)
     @eval const $(Symbol(enum_name)) = Cint($(si - 1))
 end
 
-# KrylovBlockSolverType — derived from BLOCK_SOLVERS (solver_table.jl)
+# KrylovBlockSolverType, from BLOCK_SOLVERS in solver_table.jl
 for (si, (cname, _, enum_name)) in enumerate(BLOCK_SOLVERS)
     @eval const $(Symbol(enum_name)) = Cint($(si - 1))
 end
@@ -78,18 +78,26 @@ solver_enum(name::String) = begin
 end
 
 # ============================================================================
-# Thin wrappers that mirror the old ccall-based API
+# Wrappers that call the exported functions with Julia arrays
 # ============================================================================
 
 function c_workspace_create(solver::Cint, m::Int, n::Int, dtype::Cint)
     ws = Ref{Ptr{Cvoid}}(C_NULL)
     ret = GC.@preserve ws begin
-        krylov_workspace_create(solver, Cint(m), Cint(n), dtype, KRYLOV_CPU,
+        krylov_workspace_create(solver, Int64(m), Int64(n), dtype, KRYLOV_CPU,
                                 C_NULL,   # workspace options (defaults)
                                 Base.unsafe_convert(Ptr{Ptr{Cvoid}}, ws))
     end
     ret == 0 || error("workspace_create(solver=$solver, dtype=$dtype) returned $ret")
     ws[]
+end
+
+# Same as c_workspace_create, but returns the return code and the handle.
+function try_create(solver::Cint, m::Int, n::Int, dtype::Cint)
+    ws = Ref{Ptr{Cvoid}}(C_NULL)
+    ret = GC.@preserve ws krylov_workspace_create(solver, Int64(m), Int64(n), dtype, KRYLOV_CPU,
+                                                  C_NULL, Base.unsafe_convert(Ptr{Ptr{Cvoid}}, ws))
+    ret, ws[]
 end
 
 function c_workspace_free(ws::Ptr{Cvoid})
@@ -100,7 +108,7 @@ function c_solve(ws::Ptr{Cvoid}, cb_A::Ptr{Cvoid}, cb_At::Ptr{Cvoid},
                  b::Vector; c::Union{Vector,Nothing}=nothing,
                  atol=1e-8, rtol=1e-8, itmax=0, verbose=0)
     opts = Ref(LibKrylov.KrylovOptionsC(atol, rtol, Cint(itmax), Cint(verbose),
-                                        0.0, NaN, NaN, NaN, 0.0, Cint(0), Cint(0), Cint(0)))
+                                        0.0, NaN, NaN, NaN, 0.0, Cint(0), Cint(0), Cint(0), Cint(0)))
     GC.@preserve b opts begin
         b_ptr    = Base.unsafe_convert(Ptr{Cvoid}, pointer(b))
         opts_ptr = Base.unsafe_convert(Ptr{Cvoid}, opts)
@@ -119,7 +127,7 @@ end
 function c_get_x(ws::Ptr{Cvoid}, ::Type{T}, n::Int) where T
     x = Vector{T}(undef, n)
     GC.@preserve x begin
-        ret = krylov_get_x(ws, Base.unsafe_convert(Ptr{Cvoid}, pointer(x)), Cint(n))
+        ret = krylov_get_x(ws, Base.unsafe_convert(Ptr{Cvoid}, pointer(x)), Int64(n))
         ret == 0 || error("get_x returned $ret")
     end
     x
@@ -128,7 +136,7 @@ end
 function c_get_y(ws::Ptr{Cvoid}, ::Type{T}, m::Int) where T
     y = Vector{T}(undef, m)
     GC.@preserve y begin
-        ret = krylov_get_y(ws, Base.unsafe_convert(Ptr{Cvoid}, pointer(y)), Cint(m))
+        ret = krylov_get_y(ws, Base.unsafe_convert(Ptr{Cvoid}, pointer(y)), Int64(m))
         ret == 0 || error("get_y returned $ret")
     end
     y
@@ -136,7 +144,7 @@ end
 
 function c_warm_start(ws::Ptr{Cvoid}, x0::Vector)
     GC.@preserve x0 begin
-        ret = krylov_warm_start(ws, Base.unsafe_convert(Ptr{Cvoid}, pointer(x0)), Cint(length(x0)))
+        ret = krylov_warm_start(ws, Base.unsafe_convert(Ptr{Cvoid}, pointer(x0)), Int64(length(x0)))
         ret == 0 || error("warm_start returned $ret")
     end
 end
@@ -146,14 +154,14 @@ function c_warm_start2(ws::Ptr{Cvoid}, x0::Vector, y0::Vector)
         krylov_warm_start2(ws,
             Base.unsafe_convert(Ptr{Cvoid}, pointer(x0)),
             Base.unsafe_convert(Ptr{Cvoid}, pointer(y0)),
-            Cint(length(x0)), Cint(length(y0)))
+            Int64(length(x0)), Int64(length(y0)))
     end
 end
 
 # Solve with explicit left (M) and/or right (N) preconditioner callbacks.
 function c_solve_mn(ws::Ptr{Cvoid}, cb_A::Ptr{Cvoid}, cb_M::Ptr{Cvoid}, cb_N::Ptr{Cvoid},
                     b::Vector; atol=1e-8, rtol=1e-8)
-    opts = Ref(LibKrylov.KrylovOptionsC(atol, rtol, Cint(0), Cint(0), 0.0, NaN, NaN, NaN, 0.0, Cint(0), Cint(0), Cint(0)))
+    opts = Ref(LibKrylov.KrylovOptionsC(atol, rtol, Cint(0), Cint(0), 0.0, NaN, NaN, NaN, 0.0, Cint(0), Cint(0), Cint(0), Cint(0)))
     GC.@preserve b opts begin
         b_ptr    = Base.unsafe_convert(Ptr{Cvoid}, pointer(b))
         opts_ptr = Base.unsafe_convert(Ptr{Cvoid}, opts)
@@ -168,7 +176,7 @@ function solve_with(ws::Ptr{Cvoid}, cb_A::Ptr{Cvoid}, b::Vector;
                     atol=1e-10, rtol=1e-10, itmax=0, lambda=0.0, radius=0.0,
                     timemax=NaN, restart=0, reorth=0, linesearch=0)
     opts = Ref(LibKrylov.KrylovOptionsC(atol, rtol, Cint(itmax), Cint(0), lambda, NaN, NaN,
-                                        timemax, radius, Cint(restart), Cint(reorth), Cint(linesearch)))
+                                        timemax, radius, Cint(restart), Cint(reorth), Cint(linesearch), Cint(0)))
     GC.@preserve b opts begin
         krylov_solve(ws, cb_A, cb_At, cb_M, cb_N,
                      Base.unsafe_convert(Ptr{Cvoid}, pointer(b)), C_NULL, C_NULL,
@@ -180,10 +188,10 @@ c_is_solved(ws::Ptr{Cvoid}) = krylov_is_solved(ws) == Cint(1)
 c_niter(ws::Ptr{Cvoid})     = Int(krylov_niter(ws))
 
 # ============================================================================
-# Matvec callbacks — one @cfunction per precision, matrix set via global refs
+# Matvec callbacks, one @cfunction per precision, with the matrices in global refs
 # ============================================================================
 
-# Global matrix refs (one pair per precision — not thread-safe, fine for tests)
+# Global matrix refs, one pair per precision (not thread-safe, which is fine here)
 const _A_f32  = Ref{Matrix{Float32}}()
 const _At_f32 = Ref{Matrix{Float32}}()
 const _A_f64  = Ref{Matrix{Float64}}()
@@ -201,23 +209,23 @@ function _cb!(xp::Ptr{Cvoid}, yp::Ptr{Cvoid}, A::Matrix{T}) where T
     nothing
 end
 
-_mv_A_f32(xp::Ptr{Cvoid},  yp::Ptr{Cvoid}, ud::Ptr{Cvoid}) = (_cb!(xp, yp, _A_f32[]);  nothing)
-_mv_At_f32(xp::Ptr{Cvoid}, yp::Ptr{Cvoid}, ud::Ptr{Cvoid}) = (_cb!(xp, yp, _At_f32[]); nothing)
-_mv_A_f64(xp::Ptr{Cvoid},  yp::Ptr{Cvoid}, ud::Ptr{Cvoid}) = (_cb!(xp, yp, _A_f64[]);  nothing)
-_mv_At_f64(xp::Ptr{Cvoid}, yp::Ptr{Cvoid}, ud::Ptr{Cvoid}) = (_cb!(xp, yp, _At_f64[]); nothing)
-_mv_A_c32(xp::Ptr{Cvoid},  yp::Ptr{Cvoid}, ud::Ptr{Cvoid}) = (_cb!(xp, yp, _A_c32[]);  nothing)
-_mv_At_c32(xp::Ptr{Cvoid}, yp::Ptr{Cvoid}, ud::Ptr{Cvoid}) = (_cb!(xp, yp, _At_c32[]); nothing)
-_mv_A_c64(xp::Ptr{Cvoid},  yp::Ptr{Cvoid}, ud::Ptr{Cvoid}) = (_cb!(xp, yp, _A_c64[]);  nothing)
-_mv_At_c64(xp::Ptr{Cvoid}, yp::Ptr{Cvoid}, ud::Ptr{Cvoid}) = (_cb!(xp, yp, _At_c64[]); nothing)
+_mv_A_f32(xp::Ptr{Cvoid},  yp::Ptr{Cvoid}, ud::Ptr{Cvoid}) = (_cb!(xp, yp, _A_f32[]);  Cint(0))
+_mv_At_f32(xp::Ptr{Cvoid}, yp::Ptr{Cvoid}, ud::Ptr{Cvoid}) = (_cb!(xp, yp, _At_f32[]); Cint(0))
+_mv_A_f64(xp::Ptr{Cvoid},  yp::Ptr{Cvoid}, ud::Ptr{Cvoid}) = (_cb!(xp, yp, _A_f64[]);  Cint(0))
+_mv_At_f64(xp::Ptr{Cvoid}, yp::Ptr{Cvoid}, ud::Ptr{Cvoid}) = (_cb!(xp, yp, _At_f64[]); Cint(0))
+_mv_A_c32(xp::Ptr{Cvoid},  yp::Ptr{Cvoid}, ud::Ptr{Cvoid}) = (_cb!(xp, yp, _A_c32[]);  Cint(0))
+_mv_At_c32(xp::Ptr{Cvoid}, yp::Ptr{Cvoid}, ud::Ptr{Cvoid}) = (_cb!(xp, yp, _At_c32[]); Cint(0))
+_mv_A_c64(xp::Ptr{Cvoid},  yp::Ptr{Cvoid}, ud::Ptr{Cvoid}) = (_cb!(xp, yp, _A_c64[]);  Cint(0))
+_mv_At_c64(xp::Ptr{Cvoid}, yp::Ptr{Cvoid}, ud::Ptr{Cvoid}) = (_cb!(xp, yp, _At_c64[]); Cint(0))
 
-const CB_A_F32  = @cfunction(_mv_A_f32,  Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
-const CB_At_F32 = @cfunction(_mv_At_f32, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
-const CB_A_F64  = @cfunction(_mv_A_f64,  Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
-const CB_At_F64 = @cfunction(_mv_At_f64, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
-const CB_A_C32  = @cfunction(_mv_A_c32,  Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
-const CB_At_C32 = @cfunction(_mv_At_c32, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
-const CB_A_C64  = @cfunction(_mv_A_c64,  Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
-const CB_At_C64 = @cfunction(_mv_At_c64, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
+const CB_A_F32  = @cfunction(_mv_A_f32,  Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
+const CB_At_F32 = @cfunction(_mv_At_f32, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
+const CB_A_F64  = @cfunction(_mv_A_f64,  Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
+const CB_At_F64 = @cfunction(_mv_At_f64, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
+const CB_A_C32  = @cfunction(_mv_A_c32,  Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
+const CB_At_C32 = @cfunction(_mv_At_c32, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
+const CB_A_C64  = @cfunction(_mv_A_c64,  Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
+const CB_At_C64 = @cfunction(_mv_At_c64, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
 
 set_matrices!(::Type{Float32},    A, At) = (_A_f32[]  = A; _At_f32[]  = At)
 set_matrices!(::Type{Float64},    A, At) = (_A_f64[]  = A; _At_f64[]  = At)
@@ -229,17 +237,17 @@ get_callbacks(::Type{Float64})    = (CB_A_F64,  CB_At_F64)
 get_callbacks(::Type{ComplexF32}) = (CB_A_C32,  CB_At_C32)
 get_callbacks(::Type{ComplexF64}) = (CB_A_C64,  CB_At_C64)
 
-# Block matvec callback (Float64) — Y = A * X for an n×p block
+# Block matvec callback (Float64), Y = A * X for an n×p block
 const _BA_f64 = Ref{Matrix{Float64}}()
-function _block_mv_f64(Xp::Ptr{Cvoid}, Yp::Ptr{Cvoid}, p::Cint, ud::Ptr{Cvoid})
+function _block_mv_f64(Xp::Ptr{Cvoid}, Yp::Ptr{Cvoid}, p::Int64, ud::Ptr{Cvoid})
     A = _BA_f64[]
     m, n = size(A)
     X = unsafe_wrap(Matrix{Float64}, Ptr{Float64}(Xp), (n, Int(p)))
     Y = unsafe_wrap(Matrix{Float64}, Ptr{Float64}(Yp), (m, Int(p)))
     mul!(Y, A, X)
-    nothing
+    Cint(0)
 end
-const BCB_A_F64 = @cfunction(_block_mv_f64, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Cint, Ptr{Cvoid}))
+const BCB_A_F64 = @cfunction(_block_mv_f64, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Ptr{Cvoid}))
 
 # Diagonal (Jacobi) preconditioner callback (Float64): y = M⁻¹ x = x ./ diag.
 const _Minv_f64 = Ref{Vector{Float64}}()
@@ -248,9 +256,9 @@ function _precond_f64(xp::Ptr{Cvoid}, yp::Ptr{Cvoid}, ud::Ptr{Cvoid})
     x = unsafe_wrap(Vector{Float64}, Ptr{Float64}(xp), length(d))
     y = unsafe_wrap(Vector{Float64}, Ptr{Float64}(yp), length(d))
     @. y = x / d
-    nothing
+    Cint(0)
 end
-const CB_M_F64 = @cfunction(_precond_f64, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
+const CB_M_F64 = @cfunction(_precond_f64, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
 
 # Second diagonal preconditioner callback (independent buffer) so a solve can use
 # a left (M) and a right (N) preconditioner of different sizes at once.
@@ -260,9 +268,34 @@ function _precond_n_f64(xp::Ptr{Cvoid}, yp::Ptr{Cvoid}, ud::Ptr{Cvoid})
     x = unsafe_wrap(Vector{Float64}, Ptr{Float64}(xp), length(d))
     y = unsafe_wrap(Vector{Float64}, Ptr{Float64}(yp), length(d))
     @. y = x / d
-    nothing
+    Cint(0)
 end
-const CB_N_F64 = @cfunction(_precond_n_f64, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
+const CB_N_F64 = @cfunction(_precond_n_f64, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
+
+# Callback that fails after a few products: krylov_solve must stop and return -3.
+const _fail_count = Ref(0)
+function _mv_fail_f64(xp::Ptr{Cvoid}, yp::Ptr{Cvoid}, ud::Ptr{Cvoid})
+    _fail_count[] += 1
+    _fail_count[] > 3 && return Cint(7)
+    _cb!(xp, yp, _A_f64[])
+    Cint(0)
+end
+const CB_FAIL_F64 = @cfunction(_mv_fail_f64, Cint, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
+
+function last_error()
+    len = LibKrylov.krylov_last_error(Ptr{UInt8}(C_NULL), Int64(0))
+    buf = zeros(UInt8, len + 1)
+    GC.@preserve buf LibKrylov.krylov_last_error(pointer(buf), Int64(length(buf)))
+    String(buf[1:len])
+end
+
+function status(ws)
+    len = LibKrylov.krylov_status_message(ws, Ptr{UInt8}(C_NULL), Int64(0))
+    len < 0 && return nothing
+    buf = zeros(UInt8, len + 1)
+    GC.@preserve buf LibKrylov.krylov_status_message(ws, pointer(buf), Int64(length(buf)))
+    String(buf[1:len])
+end
 
 # ============================================================================
 # Test problems
@@ -441,7 +474,7 @@ function test_warm_start()
         c_solve(ws, cb_A, C_NULL, b; atol=1e-8, rtol=1e-8)
         niter_cold = c_niter(ws)
 
-        # Warm start with exact solution — should converge in 1 iteration
+        # A warm start with the exact solution converges at once
         x0 = c_get_x(ws, Float64, n)
         c_warm_start(ws, x0)
         c_solve(ws, cb_A, C_NULL, b; atol=1e-8, rtol=1e-8)
@@ -454,7 +487,7 @@ function test_warm_start()
 end
 
 # ============================================================================
-# krylov_get_version — runtime version matches Project.toml
+# krylov_get_version returns the version of Project.toml
 # ============================================================================
 
 function test_version()
@@ -471,7 +504,7 @@ function test_version()
 end
 
 # ============================================================================
-# warm_start2 — two-solution warm start (x0, y0)
+# warm_start2, warm start of the two solutions (x0, y0)
 # ============================================================================
 
 function test_warm_start2()
@@ -508,7 +541,7 @@ function test_warm_start2()
 end
 
 # ============================================================================
-# Right / split preconditioning — exercises the _typed_solve_mn! branches
+# Right and split preconditioning, through the branches of _typed_solve_mn!
 # ============================================================================
 
 function test_mn_preconditioner()
@@ -519,7 +552,7 @@ function test_mn_preconditioner()
     _Minv_f64[] = [A[i, i] for i in 1:n]   # Jacobi: M = N = diag(A)
     tol = 1e-6
 
-    # left only, right only, and split (M and N) — all on GMRES.
+    # left only, right only, and split (M and N), all with GMRES.
     for (cb_M, cb_N, label) in ((CB_M_F64, C_NULL,   "left"),
                                 (C_NULL,   CB_M_F64, "right"),
                                 (CB_M_F64, CB_M_F64, "split"))
@@ -560,8 +593,8 @@ function test_ls_preconditioner()
         c_workspace_free(ws)
     end
 
-    # CGLS: single preconditioner on the m-space — M is applied to the residual
-    # r = b - Ax and to q = A*p, both of length m — via matvec_M.
+    # CGLS: a single preconditioner on the m-space, given in matvec_M. It is
+    # applied to the residual r = b - Ax and to q = A*p, both of length m.
     _Minv_f64[] = fill(2.0, m)
     ws = c_workspace_create(solver_enum("cgls"), m, n, KRYLOV_FLOAT64)
     try
@@ -648,7 +681,7 @@ function test_extra_options()
 end
 
 # ============================================================================
-# Workspace options (memory / window) — white-box: confirm the value passed
+# Workspace options (memory, window). Check that the value passed
 # through KrylovWorkspaceOptions actually reaches the workspace constructor.
 # ============================================================================
 
@@ -656,7 +689,7 @@ function create_with_wopts(solver::Cint, n::Int; memory::Int=0, window::Int=0)
     ws    = Ref{Ptr{Cvoid}}(C_NULL)
     wopts = Ref(LibKrylov.KrylovWorkspaceOptionsC(Cint(memory), Cint(window)))
     ret = GC.@preserve ws wopts begin
-        krylov_workspace_create(solver, Cint(n), Cint(n), KRYLOV_FLOAT64, KRYLOV_CPU,
+        krylov_workspace_create(solver, Int64(n), Int64(n), KRYLOV_FLOAT64, KRYLOV_CPU,
                                 Base.unsafe_convert(Ptr{Cvoid}, wopts),
                                 Base.unsafe_convert(Ptr{Ptr{Cvoid}}, ws))
     end
@@ -669,7 +702,7 @@ ws_object(store::String, ws::Ptr{Cvoid}) = getfield(LibKrylov, Symbol(store))[ws
 function test_workspace_options()
     n = 12
 
-    # memory → number of Krylov basis vectors (field :V)
+    # memory sets the number of Krylov basis vectors (field :V)
     for (solver, store) in ((KRYLOV_GMRES,   "store_gmres_f64"),
                             (KRYLOV_FGMRES,  "store_fgmres_f64"),
                             (KRYLOV_FOM,     "store_fom_f64"),
@@ -690,7 +723,7 @@ function test_workspace_options()
         end
     end
 
-    # window → residual-estimation history (field :err_vec, or :clist for SYMMLQ)
+    # window sets the length of the residual history (field :err_vec, or :clist for SYMMLQ)
     for (solver, store, field) in ((KRYLOV_MINRES, "store_minres_f64", :err_vec),
                                    (KRYLOV_LSQR,   "store_lsqr_f64",   :err_vec),
                                    (KRYLOV_LSMR,   "store_lsmr_f64",   :err_vec),
@@ -713,7 +746,7 @@ function block_create(solver::Cint, n::Int, p::Int, dtype::Cint; memory::Int=0)
     ws    = Ref{Ptr{Cvoid}}(C_NULL)
     wopts = Ref(LibKrylov.KrylovWorkspaceOptionsC(Cint(memory), Cint(0)))
     ret = GC.@preserve ws wopts begin
-        LibKrylov.krylov_block_workspace_create(solver, Cint(n), Cint(n), Cint(p),
+        LibKrylov.krylov_block_workspace_create(solver, Int64(n), Int64(n), Int64(p),
             dtype, KRYLOV_CPU, Base.unsafe_convert(Ptr{Cvoid}, wopts),
             Base.unsafe_convert(Ptr{Ptr{Cvoid}}, ws))
     end
@@ -734,7 +767,7 @@ function test_block_solve()
         ret, ws = block_create(solver, n, p, KRYLOV_FLOAT64)
         @test ret == 0
         try
-            opts = Ref(LibKrylov.KrylovOptionsC(1e-10, 1e-10, Cint(200), Cint(0), 0.0, NaN, NaN, NaN, 0.0, Cint(0), Cint(0), Cint(0)))
+            opts = Ref(LibKrylov.KrylovOptionsC(1e-10, 1e-10, Cint(200), Cint(0), 0.0, NaN, NaN, NaN, 0.0, Cint(0), Cint(0), Cint(0), Cint(0)))
             r = GC.@preserve B opts begin
                 LibKrylov.krylov_block_solve(ws, BCB_A_F64, C_NULL, C_NULL,
                     Base.unsafe_convert(Ptr{Cvoid}, pointer(B)), C_NULL,
@@ -745,7 +778,7 @@ function test_block_solve()
             @test LibKrylov.krylov_block_niter(ws) > 0
             X = zeros(Float64, n, p)
             GC.@preserve X LibKrylov.krylov_block_get_X(ws,
-                Base.unsafe_convert(Ptr{Cvoid}, pointer(X)), Cint(n), Cint(p))
+                Base.unsafe_convert(Ptr{Cvoid}, pointer(X)), Int64(n), Int64(p))
             @test maximum(abs.(X .- Xtrue)) < 1e-6
         finally
             LibKrylov.krylov_block_workspace_free(ws)
@@ -769,13 +802,271 @@ function test_block_workspace_options()
 end
 
 function test_block_errors()
-    # unknown block solver → -2
+    # an unknown block solver returns -2
     ret, _ = block_create(Cint(99), 8, 2, KRYLOV_FLOAT64)
     @test ret == -2
-    # double free → 0 then 1
+    # a double free returns 0, then 1
     _, ws = block_create(KRYLOV_BLOCK_GMRES, 8, 2, KRYLOV_FLOAT64)
     @test LibKrylov.krylov_block_workspace_free(ws) == 0
     @test LibKrylov.krylov_block_workspace_free(ws) == 1
+end
+
+function test_errors_and_status()
+    n = 10
+    A = Matrix(SymTridiagonal(fill(4.0, n), fill(-1.0, n - 1)))
+    set_matrices!(Float64, A, copy(A'))
+    b = A * ones(n)
+
+    # status of a successful solve
+    ret, ws = try_create(KRYLOV_CG, n, n, KRYLOV_FLOAT64)
+    @test ret == 0
+    try
+        ret = GC.@preserve b krylov_solve(ws, CB_A_F64, C_NULL, C_NULL, C_NULL,
+                                          Base.unsafe_convert(Ptr{Cvoid}, pointer(b)),
+                                          C_NULL, C_NULL, C_NULL)
+        @test ret == 0
+        @test status(ws) == "solution good enough given atol and rtol"
+        @test LibKrylov.krylov_status(ws) == 1   # KRYLOV_STATUS_CONVERGED
+        # no history by default
+        @test LibKrylov.krylov_residual_norms(ws, C_NULL, Int64(0)) == 0
+        # truncation: 5 bytes hold 4 characters and the final null character
+        buf = fill(0xff, 5)
+        len = GC.@preserve buf LibKrylov.krylov_status_message(ws, pointer(buf), Int64(5))
+        @test len == length("solution good enough given atol and rtol")
+        @test buf == UInt8['s', 'o', 'l', 'u', 0x00]
+
+        # a callback that returns a nonzero value stops the solve
+        _fail_count[] = 0
+        ret = GC.@preserve b krylov_solve(ws, CB_FAIL_F64, C_NULL, C_NULL, C_NULL,
+                                          Base.unsafe_convert(Ptr{Cvoid}, pointer(b)),
+                                          C_NULL, C_NULL, C_NULL)
+        @test ret == -3
+        @test last_error() == "krylov_solve: a callback returned 7"
+
+        # wrong buffer length
+        x = zeros(n + 1)
+        ret = GC.@preserve x krylov_get_x(ws, Base.unsafe_convert(Ptr{Cvoid}, pointer(x)), Int64(n + 1))
+        @test ret == -1
+        @test last_error() == "krylov_get_x: the length of x is not the length of the solution"
+    finally
+        @test krylov_workspace_free(ws) == 0
+    end
+
+    # invalid handles
+    @test krylov_workspace_free(ws) == 1
+    @test last_error() == "krylov_workspace_free: invalid workspace handle"
+    @test LibKrylov.krylov_status_message(ws, Ptr{UInt8}(C_NULL), Int64(0)) == -1
+    @test LibKrylov.krylov_status(ws) == -1
+    @test LibKrylov.krylov_residual_norms(ws, C_NULL, Int64(0)) == -1
+    @test krylov_niter(ws) == -1
+    @test last_error() == "krylov_niter: invalid workspace handle"
+
+    # invalid arguments
+    ret, _ = try_create(Cint(99), n, n, KRYLOV_FLOAT64)
+    @test ret == -2
+    @test last_error() == "krylov_workspace_create: invalid solver or dtype"
+    ret, _ = try_create(KRYLOV_CG, 0, n, KRYLOV_FLOAT64)
+    @test ret == -1
+    @test last_error() == "krylov_workspace_create: the dimensions must be positive"
+end
+
+# Which solvers accept krylov_warm_start and krylov_warm_start2.
+function test_warm_start_support()
+    m, n = 6, 4
+    x0 = ones(n); y0 = ones(m)
+    # least-squares solvers: no warm start
+    ret, ws = try_create(KRYLOV_LSQR, m, n, KRYLOV_FLOAT64)
+    r = GC.@preserve x0 krylov_warm_start(ws, Base.unsafe_convert(Ptr{Cvoid}, pointer(x0)), Int64(n))
+    @test r == -2
+    @test last_error() == "krylov_warm_start: the solver does not support warm starts"
+    krylov_workspace_free(ws)
+    # two solutions: krylov_warm_start is refused, krylov_warm_start2 is needed
+    ret, ws = try_create(KRYLOV_TRICG, m, n, KRYLOV_FLOAT64)
+    r = GC.@preserve y0 krylov_warm_start(ws, Base.unsafe_convert(Ptr{Cvoid}, pointer(y0)), Int64(m))
+    @test r == -1
+    @test last_error() == "krylov_warm_start: this solver needs two initial guesses, use krylov_warm_start2"
+    krylov_workspace_free(ws)
+    # CRAIG has two solutions but no warm start
+    ret, ws = try_create(KRYLOV_CRAIG, m, n, KRYLOV_FLOAT64)
+    @test c_warm_start2(ws, x0, y0) == -2
+    @test last_error() == "krylov_warm_start2: the solver does not support warm starts with two initial guesses"
+    krylov_workspace_free(ws)
+end
+
+# NULL pointers given where a value is required are reported as errors.
+function test_null_pointers()
+    n = 4
+    ret, ws = try_create(KRYLOV_CG, n, n, KRYLOV_FLOAT64)
+    cb = CB_A_F64
+    @test krylov_solve(ws, cb, C_NULL, C_NULL, C_NULL, C_NULL, C_NULL, C_NULL, C_NULL) == -1
+    @test last_error() == "krylov_solve: b must not be NULL"
+    b = ones(n)
+    r = GC.@preserve b krylov_solve(ws, C_NULL, C_NULL, C_NULL, C_NULL,
+                                    Base.unsafe_convert(Ptr{Cvoid}, pointer(b)), C_NULL, C_NULL, C_NULL)
+    @test r == -1
+    @test last_error() == "krylov_solve: matvec_A must not be NULL"
+    @test krylov_get_x(ws, C_NULL, Int64(n)) == -1
+    @test last_error() == "krylov_get_x: x must not be NULL"
+    krylov_workspace_free(ws)
+    @test krylov_workspace_create(KRYLOV_CG, Int64(n), Int64(n), KRYLOV_FLOAT64, KRYLOV_CPU, C_NULL, Ptr{Ptr{Cvoid}}(C_NULL)) == -1
+    @test last_error() == "krylov_workspace_create: ws must not be NULL"
+    # the second right-hand side of TriCG
+    ret, ws = try_create(KRYLOV_TRICG, n, n, KRYLOV_FLOAT64)
+    r = GC.@preserve b krylov_solve(ws, cb, cb, C_NULL, C_NULL,
+                                    Base.unsafe_convert(Ptr{Cvoid}, pointer(b)), C_NULL, C_NULL, C_NULL)
+    @test r == -1
+    @test last_error() == "krylov_solve: this solver needs the second right-hand side c"
+    krylov_workspace_free(ws)
+end
+
+# Choice of the BLAS and LAPACK library through libblastrampoline.
+function lbt_config()
+    buf = zeros(UInt8, 1024)
+    n = LibKrylov.krylov_lbt_config(pointer(buf), Int64(length(buf)))
+    @test 0 < n < length(buf)
+    unsafe_string(pointer(buf))
+end
+
+lbt_forward(path) = GC.@preserve path LibKrylov.krylov_lbt_forward(
+    path === nothing ? Ptr{UInt8}(C_NULL) : pointer(path), Ptr{UInt8}(C_NULL))
+
+function cg_works()
+    n = 30
+    A = Matrix(SymTridiagonal(fill(4.0, n), fill(-1.0, n - 1)))
+    set_matrices!(Float64, A, copy(A'))
+    b = A * ones(n)
+    ret, ws = try_create(KRYLOV_CG, n, n, KRYLOV_FLOAT64)
+    ok = GC.@preserve b krylov_solve(ws, CB_A_F64, C_NULL, C_NULL, C_NULL,
+                                     Base.unsafe_convert(Ptr{Cvoid}, pointer(b)),
+                                     C_NULL, C_NULL, C_NULL) == 0
+    x = zeros(n)
+    ok = ok && GC.@preserve x krylov_get_x(ws, Base.unsafe_convert(Ptr{Cvoid}, pointer(x)), Int64(n)) == 0
+    krylov_workspace_free(ws)
+    ok && norm(x .- 1) < 1e-6
+end
+
+function test_lbt()
+    @test startswith(lbt_config(), "[ILP64] ")
+    @test occursin("openblas", lbt_config())
+
+    nthreads = LibKrylov.krylov_lbt_get_num_threads()
+    @test nthreads >= 1
+    @test LibKrylov.krylov_lbt_set_num_threads(Cint(1)) == 0
+    @test LibKrylov.krylov_lbt_get_num_threads() == 1
+    @test LibKrylov.krylov_lbt_set_num_threads(Cint(0)) == -1
+    @test last_error() == "krylov_lbt_set_num_threads: the number of threads must be positive"
+
+    # a missing library is refused, and the bundled OpenBLAS is used again
+    @test lbt_forward("/nonexistent/libblas.so") == -1
+    @test last_error() == "krylov_lbt_forward: could not load BLAS and LAPACK from /nonexistent/libblas.so"
+    @test startswith(lbt_config(), "[ILP64] ")
+    @test LibKrylov.krylov_lbt_get_num_threads() == 1
+    @test cg_works()
+
+    # a library without the ILP64 interface, if the system has one
+    lp64 = joinpath("/usr/lib", string(Sys.ARCH) * "-linux-gnu", "libblas.so.3")
+    if isfile(lp64)
+        @test lbt_forward(lp64) == -1
+        @test occursin("does not provide the ILP64 interface", last_error())
+        @test startswith(lbt_config(), "[ILP64] ")
+        @test cg_works()
+    end
+
+    @test LibKrylov.krylov_lbt_default() == 0
+    @test occursin("openblas", lbt_config())
+    @test LibKrylov.krylov_lbt_get_num_threads() == 1
+    @test lbt_forward(nothing) == -1
+    @test last_error() == "krylov_lbt_forward: path must not be empty, krylov_lbt_default restores the OpenBLAS of the bundle"
+    @test lbt_forward("") == -1
+    @test LibKrylov.krylov_lbt_set_num_threads(Cint(nthreads)) == 0
+    @test cg_works()
+end
+
+# Every status string of Krylov.jl maps to a KrylovStatus code, "unknown" excepted.
+function test_status_codes()
+    src = joinpath(@__DIR__, "..", "..", "src")
+    strings = Set{String}()
+    for f in readdir(src; join=true)
+        endswith(f, ".jl") || continue
+        for m in eachmatch(r"status = \"([^\"]*)\"", read(f, String))
+            push!(strings, m.captures[1])
+        end
+    end
+    @test length(strings) > 30
+    for s in strings
+        code = LibKrylov._status_code(s)
+        if s == "unknown"
+            @test code == 0
+        else
+            @test code != 0 || error("no KrylovStatus code for \"$s\"")
+        end
+    end
+    @test LibKrylov._status_code("maximum number of iterations exceeded") == 3
+    @test LibKrylov._status_code("Only the dual solution t is good enough given atol and rtol") == 2
+end
+
+# Residual norms recorded with history = 1, and status MAX_ITERATIONS.
+function test_history()
+    n = 30
+    A = Matrix(SymTridiagonal(fill(2.0, n), fill(-1.0, n - 1)))
+    set_matrices!(Float64, A, copy(A'))
+    b = A * ones(n)
+    for (solver, T) in ((KRYLOV_CG, Float64), (KRYLOV_LSQR, Float64), (KRYLOV_BILQR, Float64))
+        ret, ws = try_create(solver, n, n, KRYLOV_FLOAT64)
+        @test ret == 0
+        opts = Ref(LibKrylov.KrylovOptionsC(1e-10, 1e-10, Cint(5), Cint(0), 0.0, NaN, NaN, NaN, 0.0,
+                                            Cint(0), Cint(0), Cint(0), Cint(1)))
+        r = GC.@preserve b opts krylov_solve(ws, CB_A_F64, CB_At_F64, C_NULL, C_NULL,
+                                             Base.unsafe_convert(Ptr{Cvoid}, pointer(b)),
+                                             Base.unsafe_convert(Ptr{Cvoid}, pointer(b)), C_NULL,
+                                             Base.unsafe_convert(Ptr{Cvoid}, opts))
+        @test r == 0
+        @test LibKrylov.krylov_status(ws) == 3   # KRYLOV_STATUS_MAX_ITERATIONS
+        k = LibKrylov.krylov_residual_norms(ws, C_NULL, Int64(0))
+        @test k > 1
+        res = zeros(k)
+        @test GC.@preserve res LibKrylov.krylov_residual_norms(ws, Base.unsafe_convert(Ptr{Cvoid}, pointer(res)), Int64(k)) == k
+        @test res[1] ≈ norm(b)
+        @test all(res .> 0)
+        krylov_workspace_free(ws)
+    end
+end
+
+# Each thread has its own error message.
+function test_thread_errors()
+    ok = fill(false, 400)
+    Threads.@threads :static for k in 1:400
+        # an error with a different message on each iteration
+        if isodd(k)
+            krylov_niter(Ptr{Cvoid}(UInt(k)))
+            ok[k] = last_error() == "krylov_niter: invalid workspace handle"
+        else
+            krylov_is_solved(Ptr{Cvoid}(UInt(k)))
+            ok[k] = last_error() == "krylov_is_solved: invalid workspace handle"
+        end
+    end
+    @test all(ok)
+end
+
+# Workspaces created, used and freed by several tasks at the same time.
+function test_threads()
+    n = 20
+    A = Matrix(SymTridiagonal(fill(4.0, n), fill(-1.0, n - 1)))
+    set_matrices!(Float64, A, copy(A'))
+    b = A * ones(n)
+    ok = fill(false, 64)
+    Threads.@threads for k in 1:64
+        ret, ws = try_create(KRYLOV_CG, n, n, KRYLOV_FLOAT64)
+        x = zeros(n)
+        r = GC.@preserve b x begin
+            krylov_solve(ws, CB_A_F64, C_NULL, C_NULL, C_NULL,
+                         Base.unsafe_convert(Ptr{Cvoid}, pointer(b)), C_NULL, C_NULL, C_NULL)
+            krylov_get_x(ws, Base.unsafe_convert(Ptr{Cvoid}, pointer(x)), Int64(n))
+        end
+        ok[k] = ret == 0 && r == 0 && norm(x .- 1) < 1e-6 && krylov_workspace_free(ws) == 0
+    end
+    @test all(ok)
+    @test isempty(LibKrylov.ws_key_store)
 end
 
 # ============================================================================
@@ -799,6 +1090,8 @@ end
 
     @testset "warm_start2" begin
         test_warm_start2()
+        test_warm_start_support()
+        test_null_pointers()
     end
 
     @testset "preconditioning (M/N)" begin
@@ -817,9 +1110,30 @@ end
         test_workspace_options()
     end
 
+    @testset "errors and status" begin
+        test_errors_and_status()
+    end
+
+    @testset "status codes" begin
+        test_status_codes()
+    end
+
+    @testset "history" begin
+        test_history()
+    end
+
+    @testset "threads" begin
+        test_threads()
+        test_thread_errors()
+    end
+
     @testset "block solvers" begin
         test_block_solve()
         test_block_workspace_options()
         test_block_errors()
+    end
+
+    @testset "libblastrampoline" begin
+        test_lbt()
     end
 end

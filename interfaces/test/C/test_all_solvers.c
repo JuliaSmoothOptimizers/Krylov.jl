@@ -1,17 +1,10 @@
 /*
- * test_all_solvers.c — tests all solvers accessible via the libkrylov C interface.
+ * Runs every solver of the C interface on three problems:
+ *   SPD:    A = tridiag(-1, 2, -1), b = A * ones
+ *   NONSYM: A = tridiag(-1, n, -1), b = A * ones
+ *   LS:     the same matrix with m > n rows, for the least-squares solvers
  *
- * Two test problems (n x n dense matrices stored as flat arrays):
- *   SPD:    A = tridiag(-1, 2, -1),  b = A * ones,  x_true = ones
- *   NONSYM: A = tridiag(-1, n, -1),  b = A * ones,  x_true = ones
- *   LS:     A = tridiag(-1, n, -1) with m > n,  b = A * ones
- *           (same matrix, rectangular variant for least-squares solvers)
- *
- * Compile (after building libkrylov with juliac — see interfaces/README.md):
- *   gcc -O2 -o test_all_solvers interfaces/test/C/test_all_solvers.c \
- *       -I interfaces/build/include interfaces/build/lib/libkrylov.so \
- *       -Wl,-rpath,'$ORIGIN/../lib/julia' -lm
- *
+ * Build with the commands of docs/src/interfaces/building.md.
  * Exit code: 0 if all tests pass, 1 otherwise.
  */
 
@@ -22,15 +15,11 @@
 
 #include "krylov.h"
 
-/* -------------------------------------------------------------------------
- * Problem sizes
- * ------------------------------------------------------------------------- */
+/* Problem sizes */
 #define N    20    /* square dimension */
 #define M    30    /* number of rows for rectangular problems */
 
-/* -------------------------------------------------------------------------
- * Dense matrix-vector product  y = A * x  (row-major, m×n)
- * ------------------------------------------------------------------------- */
+/* Dense matrix-vector product  y = A * x  (row-major, m×n) */
 static void matvec_dense(const double *A, int m, int n,
                           const double *x, double *y)
 {
@@ -41,25 +30,25 @@ static void matvec_dense(const double *A, int m, int n,
     }
 }
 
-/* -------------------------------------------------------------------------
- * Userdata struct passed to every callback
- * ------------------------------------------------------------------------- */
+/* Userdata struct passed to every callback */
 typedef struct {
     const double *A;   /* m×n matrix (row-major) */
     const double *At;  /* n×m matrix (row-major) */
     int m, n;
 } MatData;
 
-static void cb_A(const void *xv, void *yv, void *ud)
+static int cb_A(const void *xv, void *yv, void *ud)
 {
     const MatData *d = (const MatData *)ud;
     matvec_dense(d->A, d->m, d->n, (const double *)xv, (double *)yv);
+    return 0;
 }
 
-static void cb_At(const void *xv, void *yv, void *ud)
+static int cb_At(const void *xv, void *yv, void *ud)
 {
     const MatData *d = (const MatData *)ud;
     matvec_dense(d->At, d->n, d->m, (const double *)xv, (double *)yv);
+    return 0;
 }
 
 /* -------------------------------------------------------------------------
@@ -106,9 +95,7 @@ static double norm_inf(const double *v, int n)
     return r;
 }
 
-/* -------------------------------------------------------------------------
- * Solver metadata
- * ------------------------------------------------------------------------- */
+/* Solver metadata */
 typedef enum {
     PROB_SPD,    /* symmetric positive definite (square system, x_true = ones) */
     PROB_SPD_QD, /* quasi-definite saddle-point (tricg/trimr), x=y=ones */
@@ -169,9 +156,7 @@ static const SolverInfo SOLVERS[] = {
 
 #define N_SOLVERS ((int)(sizeof(SOLVERS) / sizeof(SOLVERS[0])))
 
-/* -------------------------------------------------------------------------
- * Run one solver test.  Returns 1 on pass, 0 on failure.
- * ------------------------------------------------------------------------- */
+/* Run one solver test.  Returns 1 on pass, 0 on failure. */
 static int run_test(const SolverInfo *info,
                     MatData *spd_data,  const double *spd_b,    const double *spd_c,
                     const double *spd_qd_b, const double *spd_qd_c,
@@ -192,7 +177,7 @@ static int run_test(const SolverInfo *info,
     default:          data = ls_data;   b = ls_b;      c = NULL;      m = M; n = N; break;
     }
 
-    void *ws = NULL;
+    KrylovWorkspace *ws = NULL;
     KrylovWorkspaceOptions wopts = krylov_default_workspace_options();
     int ret = krylov_workspace_create(info->solver, m, n,
                                       KRYLOV_FLOAT64, KRYLOV_CPU, &wopts, &ws);
@@ -258,9 +243,7 @@ static int run_test(const SolverInfo *info,
     return 1;
 }
 
-/* -------------------------------------------------------------------------
- * main
- * ------------------------------------------------------------------------- */
+/* main */
 int main(void)
 {
     double ones_N[N];

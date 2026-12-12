@@ -1,30 +1,9 @@
 /*
- * least_squares.c — solve an overdetermined least-squares problem with LSMR.
+ * Solve a least-squares problem min ||b - A x|| with LSMR, for a 5x3 matrix A.
+ * LSMR needs the products with A (x of length n, y of length m) and with its
+ * adjoint (x of length m, y of length n).
  *
- * Minimizes ‖b - A x‖₂ for a rectangular A of size m x n (m > n).  LSMR (like
- * LSQR, CGLS, CRAIG, ...) reaches the operator through BOTH A and its adjoint,
- * so it needs TWO callbacks:
- *
- *   matvec_A  : y = A * x     (x has length n, y has length m)
- *   matvec_At : y = Aᴴ * x    (x has length m, y has length n)   <-- the adjoint
- *
- * This is the main difference from the square solvers (CG/GMRES), where m == n
- * and the adjoint is usually unused (pass NULL).  Here the lengths differ, so be
- * careful which dimension each buffer has.
- *
- * The matrix is stored row-major (A[i*n + j]); A is consistent (b = A * x_true)
- * so LSMR recovers x_true exactly.
- *
- * Compile (after building libkrylov with juliac — see interfaces/README.md):
- *
- *   gcc -O2 -o least_squares interfaces/examples/C/least_squares.c \
- *       -I interfaces/build/include \
- *       interfaces/build/lib/libkrylov.so \
- *       -Wl,-rpath,'$ORIGIN/../lib/julia'
- *
- * Expected output:
- *   Solved: yes   niter: ...
- *   x = [ 1.00  2.00  3.00 ]
+ * Build with the commands of docs/src/interfaces/building.md.
  */
 
 #include <stdio.h>
@@ -37,7 +16,7 @@
 typedef struct { int m, n; const double *A; } Mat;  /* A is row-major, m x n */
 
 /* y = A * x      (x length n, y length m) */
-static void matvec_A(const void *xv, void *yv, void *userdata)
+static int matvec_A(const void *xv, void *yv, void *userdata)
 {
   const double *x = (const double *)xv;
   double       *y = (double *)yv;
@@ -47,10 +26,11 @@ static void matvec_A(const void *xv, void *yv, void *userdata)
     for (int j = 0; j < M_->n; j++) s += M_->A[i * M_->n + j] * x[j];
     y[i] = s;
   }
+  return 0;
 }
 
 /* y = Aᴴ * x = Aᵀ * x   (real matrix; x length m, y length n) */
-static void matvec_At(const void *xv, void *yv, void *userdata)
+static int matvec_At(const void *xv, void *yv, void *userdata)
 {
   const double *x = (const double *)xv;
   double       *y = (double *)yv;
@@ -60,6 +40,7 @@ static void matvec_At(const void *xv, void *yv, void *userdata)
     for (int i = 0; i < M_->m; i++) s += M_->A[i * M_->n + j] * x[i];
     y[j] = s;
   }
+  return 0;
 }
 
 int main(void)
@@ -79,7 +60,7 @@ int main(void)
   matvec_A(x_true, b, &mat);          /* consistent RHS: b = A * x_true */
 
   /* Operator is m x n: pass (m, n) = (M, N) at creation. */
-  void *ws = NULL;
+  KrylovWorkspace *ws = NULL;
   if (krylov_workspace_create(KRYLOV_LSMR, M, N, KRYLOV_FLOAT64, KRYLOV_CPU, NULL, &ws) != 0)
     return 1;
 

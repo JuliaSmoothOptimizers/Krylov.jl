@@ -1,23 +1,16 @@
-! block_gmres.f90 — solve A X = B with several right-hand sides at once.
+! Solve A X = B for 3 right-hand sides at once with block GMRES.
+! A = tridiag(-1, 8, -1) and the blocks are ordinary Fortran arrays.
+! Replace KRYLOV_BLOCK_GMRES with KRYLOV_BLOCK_MINRES to use block MINRES.
 !
-! A = tridiag(-1, 8, -1) (SPD),  B = A * X_true  with independent columns.
-! Blocks are natural Fortran 2D arrays (column-major).  Switch
-! KRYLOV_BLOCK_GMRES to KRYLOV_BLOCK_MINRES below to use block MINRES.
-!
-! Compile (after building libkrylov):
-!   gfortran -o block_gmres interfaces/examples/Fortran/block_gmres.f90 \
-!       interfaces/build/lib/libkrylov.so
-!
-! Expected output:
-!   Block solved: T   niter: ...   max error: ...
+! Build with the commands of docs/src/interfaces/building.md.
 
 program block_gmres
   use iso_c_binding
   implicit none
   include '../../include/krylov.f90'
 
-  integer, parameter :: n = 16    ! operator dimension
-  integer, parameter :: p = 3     ! number of right-hand sides (block width)
+  integer(c_int64_t), parameter :: n = 16  ! operator dimension
+  integer(c_int64_t), parameter :: p = 3   ! number of right-hand sides (block width)
 
   real(c_double), target :: Xtrue(n,p), B(n,p), X(n,p)
   type(KrylovOptions), target :: opts
@@ -39,7 +32,7 @@ program block_gmres
       end if
     end do
   end do
-  call apply_A(Xtrue, B, p)
+  call apply_A(Xtrue, B, int(p))
 
   ! Create a block workspace, solve, retrieve the n x p solution block.
   ret = krylov_block_workspace_create(KRYLOV_BLOCK_GMRES, n, n, p,        &
@@ -50,7 +43,7 @@ program block_gmres
   opts%atol = 1.0d-10 ; opts%rtol = 1.0d-10
   ret = krylov_block_solve(ws, c_funloc(cb_block_A), c_null_funptr,       &
                            c_null_funptr, c_loc(B), c_null_ptr, c_loc(opts))
-  ret = krylov_block_get_X(ws, c_loc(X), int(n, c_int), int(p, c_int))
+  ret = krylov_block_get_X(ws, c_loc(X), n, p)
 
   write(*,'(A,L1,A,I0,A,ES8.1)')                                          &
     "Block solved: ", (krylov_block_is_solved(ws) == 1),                  &
@@ -77,13 +70,15 @@ contains
   end subroutine apply_A
 
   ! Block matvec callback: Y = A*X for a block of p columns.
-  subroutine cb_block_A(x_ptr, y_ptr, pblk, userdata) bind(c)
+  function cb_block_A(x_ptr, y_ptr, pblk, userdata) bind(c) result(ret)
     type(c_ptr),    value :: x_ptr, y_ptr, userdata
-    integer(c_int), value :: pblk
+    integer(c_int)          :: ret
+    integer(c_int64_t), value :: pblk
     real(c_double), pointer :: xx(:,:), yy(:,:)
-    call c_f_pointer(x_ptr, xx, [n, int(pblk)])
-    call c_f_pointer(y_ptr, yy, [n, int(pblk)])
+    call c_f_pointer(x_ptr, xx, [n, pblk])
+    call c_f_pointer(y_ptr, yy, [n, pblk])
     call apply_A(xx, yy, int(pblk))
-  end subroutine cb_block_A
+    ret = 0
+  end function cb_block_A
 
 end program block_gmres

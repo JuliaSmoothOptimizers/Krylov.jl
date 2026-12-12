@@ -2,7 +2,9 @@ name: Release libkrylov binaries
 
 # Triggered by the version tag that TagBot pushes for each new release.
 # Builds a self-contained libkrylov bundle (library + Julia runtime) for all
-# supported platforms and uploads the archives to the matching GitHub Release.
+# supported platforms, tests each archive as shipped (C and Fortran examples and
+# tests), and uploads the archives to the matching GitHub Release only if every
+# platform passed.
 #
 # We trigger on the tag push rather than on `release: published` because TagBot
 # publishes the GitHub Release with the default GITHUB_TOKEN, and GitHub does not
@@ -65,7 +67,7 @@ jobs:
             deployment_target: "11.0"
 
           - label: macos-x86_64
-            runner: macos-15-intel
+            runner: macos-26-intel
             container: ""
             juliac: juliac
             lib: libkrylov.dylib
@@ -91,6 +93,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Fail fast, before the build: the tag must be v<version of Project.toml>
+      # and the committed headers must carry the same version.
+      - name: Check release tag and header versions
+        shell: bash
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          bash interfaces/scripts/check_versions.sh tag "$TAG"
+          bash interfaces/scripts/check_versions.sh headers interfaces/include
+
       - uses: julia-actions/setup-julia@v3
         with:
           version: '1.13'
@@ -98,14 +110,18 @@ jobs:
       # -----------------------------------------------------------------------
       # Install JuliaC.jl as a Julia app (provides the juliac CLI)
       # -----------------------------------------------------------------------
+      # The version is pinned in interfaces/JULIAC_VERSION, so that a release
+      # can be rebuilt with the same compiler.
       - name: Install JuliaC.jl
         shell: bash
         run: |
-          julia --startup-file=no -e "
+          rev="$(tr -d '[:space:]' < interfaces/JULIAC_VERSION)"
+          echo "Installing JuliaC.jl $rev"
+          julia --startup-file=no -e '
             import Pkg
-            Pkg.Registry.add(\"General\")
-            Pkg.Apps.add(url=\"https://github.com/JuliaLang/JuliaC.jl\", rev=\"v0.3.10\")
-          "
+            Pkg.Registry.add("General")
+            Pkg.Apps.add(url="https://github.com/JuliaLang/JuliaC.jl", rev=ARGS[1])
+          ' "$rev"
 
       - name: Add juliac to PATH
         shell: bash
@@ -167,31 +183,39 @@ jobs:
             interfaces/src/LibKrylov.jl
 
       # -----------------------------------------------------------------------
-      # Generate krylov.h
+      # Drop bundled files that libkrylov never loads (see the script header).
+      # test-libkrylov.yml runs the same script, so the tests exercise the
+      # pruned bundle.
       # -----------------------------------------------------------------------
-      - name: Generate krylov.h
+      - name: Prune unused libraries from the bundle
+        shell: bash
+        run: bash interfaces/scripts/prune_bundle.sh interfaces/build
+
+      # -----------------------------------------------------------------------
+      # Generate krylov.h and krylov.f90
+      # -----------------------------------------------------------------------
+      - name: Generate krylov.h and krylov.f90
         shell: bash
         run: |
           julia --startup-file=no --project=. \
             interfaces/scripts/generate_header.jl
 
-      - name: Copy headers into bundle
+      # Headers (include/), licenses (licenses/), pkg-config (lib/pkgconfig/krylov.pc) and CMake
+      # (lib/cmake/Krylov/) files, all relocatable.
+      - name: Install headers and package files into bundle
         shell: bash
-        run: |
-          mkdir -p interfaces/build/include
-          cp interfaces/include/krylov.h interfaces/build/include/
-          cp interfaces/include/krylov.f90 interfaces/build/include/
+        run: bash interfaces/scripts/install_package_files.sh interfaces/build
 
       # -----------------------------------------------------------------------
       # Package bundle
       # -----------------------------------------------------------------------
-      - name: Package bundle (Unix — tar.gz)
+      - name: Package bundle (Unix, tar.gz)
         if: runner.os != 'Windows'
         shell: bash
         run: |
           tar -czf "${{ matrix.archive }}" -C interfaces/build .
 
-      - name: Package bundle (Windows — zip)
+      - name: Package bundle (Windows, zip)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -200,12 +224,156 @@ jobs:
             -DestinationPath "${{ matrix.archive }}"
 
       # -----------------------------------------------------------------------
-      # Upload release asset
+      # Hand the archive to the test job; it reaches the GitHub Release only
+      # once every platform has passed its tests.
       # -----------------------------------------------------------------------
-      - name: Upload release asset
+      - name: Store archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.archive }}
+          path: ${{ matrix.archive }}
+          if-no-files-found: error
+          retention-days: 7
+
+  # ===========================================================================
+  # Test the archives exactly as they will be published: extract each one in a
+  # fresh directory, without Julia installed, and run the C and Fortran
+  # examples and tests against it, using the headers shipped in the archive.
+  # ===========================================================================
+  test:
+    name: test ${{ matrix.label }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+
+    strategy:
+      fail-fast: false
+
+      matrix:
+        include:
+          - label: linux-x86_64
+            runner: ubuntu-22.04
+            lib: lib/libkrylov.so
+            archive: libkrylov-linux-x86_64.tar.gz
+
+          - label: linux-aarch64
+            runner: ubuntu-22.04-arm
+            lib: lib/libkrylov.so
+            archive: libkrylov-linux-aarch64.tar.gz
+
+          - label: macos-arm64
+            runner: macos-latest
+            lib: lib/libkrylov.dylib
+            archive: libkrylov-macos-arm64.tar.gz
+
+          - label: macos-x86_64
+            runner: macos-26-intel
+            lib: lib/libkrylov.dylib
+            archive: libkrylov-macos-x86_64.tar.gz
+
+          - label: windows-x86_64
+            runner: windows-latest
+            lib: bin/libkrylov.dll
+            archive: libkrylov-windows-x86_64.zip
+
+    steps:
+      # Only for the test sources and scripts; the library comes from the archive.
+      - uses: actions/checkout@v7
+
+      # gfortran is not pre-installed on the macOS runners
+      - name: Install gfortran (macOS)
+        if: runner.os == 'macOS'
+        uses: fortran-lang/setup-fortran@main
+        with:
+          compiler: 'gcc'
+          version: '14'
+
+      # pkg-config and CMake are needed by the tests of run_bundle_tests.sh.
+      # On Windows, pkgconf comes from the MSYS2 installation of the runner.
+      - name: Install pkg-config and CMake
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              missing=()
+              command -v pkg-config > /dev/null || missing+=(pkg-config)
+              command -v cmake > /dev/null || missing+=(cmake)
+              if [ ${#missing[@]} -gt 0 ]; then
+                sudo apt-get update && sudo apt-get install -y "${missing[@]}"
+              fi ;;
+            macOS)
+              command -v pkg-config > /dev/null || brew install pkgconf ;;
+            Windows)
+              C:/msys64/usr/bin/bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-pkgconf"
+              echo "PKG_CONFIG=C:/msys64/mingw64/bin/pkgconf.exe" >> "$GITHUB_ENV" ;;
+          esac
+          cmake --version
+
+      - name: Download archive
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.archive }}
+          path: dist
+
+      - name: Extract archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p release-bundle
+          tar -xzf "dist/${{ matrix.archive }}" -C release-bundle
+          find release-bundle | sort
+
+      - name: Extract archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Expand-Archive -Path "dist/${{ matrix.archive }}" -DestinationPath release-bundle
+          Get-ChildItem -Recurse release-bundle | Select-Object -ExpandProperty FullName
+
+      - name: Check versions in the archive
+        shell: bash
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          bash interfaces/scripts/check_versions.sh tag "$TAG"
+          bash interfaces/scripts/check_versions.sh bundle release-bundle "${{ matrix.lib }}"
+
+      - name: Run C, Fortran, pkg-config and CMake tests against the archive
+        timeout-minutes: 30
+        shell: bash
+        run: bash interfaces/scripts/run_bundle_tests.sh release-bundle "${{ matrix.lib }}"
+
+  # ===========================================================================
+  # Upload all archives to the GitHub Release, only if every platform passed.
+  # ===========================================================================
+  release:
+    name: Upload release assets
+    needs: test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: libkrylov-*
+          path: dist
+          merge-multiple: true
+
+      # Lets downstream projects verify the archives they download:
+      #   sha256sum -c --ignore-missing SHA256SUMS   (shasum -a 256 -c on macOS)
+      - name: Compute checksums
+        shell: bash
+        run: |
+          cd dist
+          sha256sum libkrylov-* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload release assets
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          gh release upload "$TAG" "${{ matrix.archive }}" --clobber
+          ls -l dist
+          gh release upload "$TAG" dist/* --clobber --repo "${{ github.repository }}"
