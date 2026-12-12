@@ -1,4 +1,4 @@
-! krylov.f90: Fortran interface to Krylov.jl 0.10.12.
+! krylov.f90: Fortran interface to Krylov.jl 0.10.13.
 !
 ! SPDX-License-Identifier: MPL-2.0
 ! Copyright (c) 2015-present: Alexis Montoison, Dominique Orban, and other contributors
@@ -26,7 +26,7 @@
 
   integer(c_int), parameter :: KRYLOV_VERSION_MAJOR = 0
   integer(c_int), parameter :: KRYLOV_VERSION_MINOR = 10
-  integer(c_int), parameter :: KRYLOV_VERSION_PATCH = 12
+  integer(c_int), parameter :: KRYLOV_VERSION_PATCH = 13
 
   ! -----------------------------------------------------------------------
   ! Enumerations
