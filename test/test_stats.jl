@@ -75,6 +75,28 @@
   nbytes_allocated = @allocated Krylov.reset!(stats)
   @test nbytes_allocated == 0
 
+  stats = Krylov.EigenStats(0, 1, true, Float64[3.0], 3.0, 0.542, 1.234, "unknown")
+  stats2 = Krylov.EigenStats(1, 0, false, Float64[], 0.0, 0.0, 0.0, "")
+  copyto!(stats2, stats)
+  @test stats2.residuals == stats.residuals && stats2.residuals !== stats.residuals
+  io = IOBuffer()
+  show(io, stats2)
+  showed = String(take!(io))
+  expected = """EigenStats
+  niter: 0
+  nrestart: 1
+  solved: true
+  residuals: [ 3.0e+00 ]
+  residual: 3.0
+  allocation timer: 542.00ms
+  timer: 1.23s
+  status: unknown"""
+  @test strip.(split(chomp(showed), "\n")) == strip.(split(chomp(expected), "\n"))
+  Krylov.reset!(stats)
+  check_reset(stats)
+  nbytes_allocated = @allocated Krylov.reset!(stats)
+  @test nbytes_allocated == 0
+
   stats = Krylov.LanczosShiftStats(0, true, [Float64[0.9, 0.5], Float64[0.6, 0.4, 0.1]], BitVector([false, true]), NaN, NaN, 0.542, 0.00056789, "unknown")
   stats2 = Krylov.LanczosShiftStats(1, true, [Float64[0.9, 0.5], Float64[0.6, 0.4, 0.1]], BitVector([false, true]), NaN, NaN, 0.542, 0.00056789, "unknown")
   copyto!(stats2, stats)

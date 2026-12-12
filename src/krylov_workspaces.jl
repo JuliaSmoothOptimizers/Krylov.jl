@@ -3,7 +3,8 @@ CgLanczosShiftWorkspace, MinresQlpWorkspace, DqgmresWorkspace, DiomWorkspace, Us
 UsymqrWorkspace, TricgWorkspace, TrimrWorkspace, TrilqrWorkspace, CgsWorkspace, BicgstabWorkspace,
 BilqWorkspace, QmrWorkspace, BilqrWorkspace, CglsWorkspace, CglsLanczosShiftWorkspace, CrlsWorkspace, CgneWorkspace,
 CrmrWorkspace, LslqWorkspace, LsqrWorkspace, LsmrWorkspace, LnlqWorkspace, CraigWorkspace, CraigmrWorkspace,
-GmresWorkspace, FomWorkspace, GpmrWorkspace, UsymlqrWorkspace, FgmresWorkspace, CarWorkspace, MinaresWorkspace
+GmresWorkspace, FomWorkspace, GpmrWorkspace, UsymlqrWorkspace, FgmresWorkspace, CarWorkspace, MinaresWorkspace,
+LanczosEigminWorkspace
 
 export KrylovConstructor
 
@@ -3326,4 +3327,77 @@ function UsymlqrWorkspace(A, b, c)
   Sm = ktypeof(b)
   Sn = ktypeof(c)
   UsymlqrWorkspace(m, n, Sm, Sn)
+end
+
+"""
+Workspace for the in-place method [`lanczos_eigmin!`](@ref).
+
+The following outer constructors can be used to initialize this workspace:
+
+    workspace = LanczosEigminWorkspace(m, n, S; memory = 20)
+    workspace = LanczosEigminWorkspace(A, b; memory = 20)
+    workspace = LanczosEigminWorkspace(kc::KrylovConstructor{S,S}; memory = 20)
+
+`m` and `n` denote the dimensions of the linear operator `A` passed to the in-place methods.
+Since [`lanczos_eigmin`](@ref) only supports square linear operators, `m` and `n` must be equal.
+`S` is the storage type of the vectors in the workspace, such as `Vector{Float64}`.
+`memory` is the number of Lanczos iterations before a restart.
+`memory` is set to `n` if the value given is larger than `n`.
+
+[`KrylovConstructor`](@ref) facilitates the allocation of vectors in the workspace if `S(undef, n)` is not available.
+"""
+mutable struct LanczosEigminWorkspace{T,FC,S}
+  m     :: Int
+  n     :: Int
+  x     :: S
+  V     :: Vector{S}
+  α     :: Vector{T}
+  β     :: Vector{T}
+  θ     :: Vector{T}
+  e     :: Vector{T}
+  Z     :: Matrix{T}
+  work  :: Vector{T}
+  λ     :: T
+  stats :: EigenStats{T}
+end
+
+function _LanczosEigminWorkspace(m, n, x::S, V, memory) where S
+  FC   = eltype(S)
+  T    = real(FC)
+  α    = Vector{T}(undef, memory)
+  β    = Vector{T}(undef, memory)
+  θ    = Vector{T}(undef, memory)
+  e    = Vector{T}(undef, memory)
+  Z    = Matrix{T}(undef, memory, memory)
+  work = Vector{T}(undef, max(1, 2 * memory - 2))
+  stats = EigenStats(0, 0, false, T[], zero(T), 0.0, 0.0, "unknown")
+  return LanczosEigminWorkspace{T,FC,S}(m, n, x, V, α, β, θ, e, Z, work, zero(T), stats)
+end
+
+function LanczosEigminWorkspace(kc::KrylovConstructor{S,S}; memory::Int = 20) where S
+  start_allocation_time = time_ns()
+  m = length(kc.vm)
+  n = length(kc.vn)
+  memory = min(n, memory)
+  x = similar(kc.vn)
+  V = S[similar(kc.vn) for i = 1 : memory+1]
+  workspace = _LanczosEigminWorkspace(m, n, x, V, memory)
+  workspace.stats.allocation_timer = start_allocation_time |> ktimer
+  return workspace
+end
+
+function LanczosEigminWorkspace(m::Integer, n::Integer, S::Type; memory::Int = 20)
+  start_allocation_time = time_ns()
+  memory = min(n, memory)
+  x = S(undef, n)
+  V = S[S(undef, n) for i = 1 : memory+1]
+  workspace = _LanczosEigminWorkspace(m, n, x, V, memory)
+  workspace.stats.allocation_timer = start_allocation_time |> ktimer
+  return workspace
+end
+
+function LanczosEigminWorkspace(A, b; memory::Int = 20)
+  m, n = size(A)
+  S = ktypeof(b)
+  LanczosEigminWorkspace(m, n, S; memory)
 end

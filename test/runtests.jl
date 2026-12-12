@@ -49,6 +49,7 @@ include("test_lsmr.jl")
 include("test_craig.jl")
 include("test_craigmr.jl")
 include("test_cr.jl")
+include("test_lanczos_eigmin.jl")
 
 include("test_allocations.jl")
 include("test_mp.jl")

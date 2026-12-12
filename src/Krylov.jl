@@ -69,5 +69,7 @@ include("craigmr.jl")
 include("cg_lanczos_shift.jl")
 include("cgls_lanczos_shift.jl")
 
+include("lanczos_eigmin.jl")
+
 include("interface.jl")
 end

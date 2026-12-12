@@ -77,6 +77,29 @@ allocated_with_W(solver!, workspace, A, b, W) = @allocated solver!(workspace, A,
         @test inplace_cg_lanczos_bytes == 0
       end
 
+      @testset "LANCZOS-EIGMIN" begin
+        # LANCZOS-EIGMIN needs:
+        # - (mem + 2) n-vectors: x, V
+        # - 4 mem-vectors: α, β, θ, e
+        # - 1 (mem × mem)-matrix: Z
+        # - 1 (2mem - 2)-vector: work
+        storage_lanczos_eigmin_bytes(mem, n) = nbits_FC * (mem + 2) * n + nbits_T * (4 * mem + mem * mem + 2 * mem - 2)
+
+        if T <: BLAS.BlasReal
+          expected_lanczos_eigmin_bytes = storage_lanczos_eigmin_bytes(mem, n)
+          lanczos_eigmin(A, b, memory=mem)  # warmup
+          actual_lanczos_eigmin_bytes = @allocated lanczos_eigmin(A, b, memory=mem)
+          if VERSION < v"1.11.5" || !Sys.isapple()
+            @test expected_lanczos_eigmin_bytes ≤ actual_lanczos_eigmin_bytes ≤ 1.02 * expected_lanczos_eigmin_bytes
+          end
+
+          workspace = LanczosEigminWorkspace(A, b, memory=mem)
+          lanczos_eigmin!(workspace, A, b)  # warmup
+          inplace_lanczos_eigmin_bytes = @allocated lanczos_eigmin!(workspace, A, b)
+          @test inplace_lanczos_eigmin_bytes == 0
+        end
+      end
+
       @testset "CG-LANCZOS-SHIFT" begin
         # CG-LANCZOS-SHIFT needs:
         # - 3 n-vectors: Mv, Mv_prev, Mv_next
