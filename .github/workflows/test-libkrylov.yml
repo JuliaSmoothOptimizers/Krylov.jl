@@ -1,8 +1,11 @@
 name: Test LibKrylov interfaces
 
-# Run on every push/PR that touches the C interface or this workflow.
+# Run on pushes to main and on PRs that touch the C interface or this workflow.
+# workflow_dispatch runs it by hand on any branch, for example on a fork.
 on:
   push:
+    branches:
+      - main
     paths:
       - 'interfaces/**'
       - 'src/**'
@@ -14,6 +17,7 @@ on:
       - 'src/**'
       - 'Project.toml'
       - '.github/workflows/test-libkrylov.yml'
+  workflow_dispatch:
 
 jobs:
   test:
