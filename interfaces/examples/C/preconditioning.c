@@ -1,32 +1,9 @@
 /*
- * preconditioning.c — preconditioned CAR with a Jacobi preconditioner.
+ * Solve a symmetric positive definite system with CAR and the Jacobi
+ * preconditioner M = diag(A). The callback of a preconditioner applies the
+ * inverse, here y = M^-1 x, that is y_i = x_i / d_i.
  *
- * CAR is a recent Krylov method for symmetric positive definite systems. Like
- * CG and CR, it uses a single CENTERED preconditioner M (a symmetric positive
- * definite operator that preserves the symmetry of the system).
- *
- * Solves A x = b with A = tridiag(-1, d_i, -1) where the diagonal d_i varies,
- * so the Jacobi preconditioner M = diag(A) is non-trivial.
- *
- * KEY POINT: the preconditioner callback applies the *action of the inverse*,
- * i.e. it must compute y = M^-1 x (solve M y = x), NOT y = M x.  For Jacobi,
- * M = diag(d_i) so M^-1 x is simply x_i / d_i.
- *
- * The preconditioner always goes in the matvec_M slot. For the symmetric solvers
- * it is the centered preconditioner (a single M, as here); the non-symmetric
- * solvers (GMRES, FGMRES, BiCGSTAB, QMR, ...) instead read matvec_M as a LEFT
- * preconditioner and additionally accept a RIGHT one in the matvec_N slot.
- *
- * Compile (after building libkrylov with juliac — see interfaces/README.md):
- *
- *   gcc -O2 -o preconditioning interfaces/examples/C/preconditioning.c \
- *       -I interfaces/build/include \
- *       interfaces/build/lib/libkrylov.so \
- *       -Wl,-rpath,'$ORIGIN/../lib/julia'
- *
- * Expected output:
- *   Solved: yes   niter: ...
- *   x = [ 1.00  1.00  1.00  1.00  1.00  1.00  1.00  1.00 ]
+ * Build with the commands of docs/src/interfaces/building.md.
  */
 
 #include <stdio.h>
@@ -43,7 +20,7 @@ typedef struct {
 } Tri;
 
 /* y = A * x */
-static void matvec_A(const void *xv, void *yv, void *userdata)
+static int matvec_A(const void *xv, void *yv, void *userdata)
 {
   const double *x = (const double *)xv;
   double       *y = (double *)yv;
@@ -53,16 +30,18 @@ static void matvec_A(const void *xv, void *yv, void *userdata)
     if (i > 0)        y[i] += A->off * x[i-1];
     if (i < A->n - 1) y[i] += A->off * x[i+1];
   }
+  return 0;
 }
 
 /* y = M^-1 * x  with the Jacobi preconditioner M = diag(A): y_i = x_i / d_i */
-static void precond_M(const void *xv, void *yv, void *userdata)
+static int precond_M(const void *xv, void *yv, void *userdata)
 {
   const double *x = (const double *)xv;
   double       *y = (double *)yv;
   const Tri    *A = (const Tri *)userdata;
   for (int i = 0; i < A->n; i++)
     y[i] = x[i] / A->diag[i];
+  return 0;
 }
 
 int main(void)
@@ -75,7 +54,7 @@ int main(void)
   for (int i = 0; i < N; i++) x_true[i] = 1.0;
   matvec_A(x_true, b, &A);
 
-  void *ws = NULL;
+  KrylovWorkspace *ws = NULL;
   if (krylov_workspace_create(KRYLOV_CAR, N, N, KRYLOV_FLOAT64, KRYLOV_CPU, NULL, &ws) != 0)
     return 1;
 

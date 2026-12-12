@@ -20,7 +20,7 @@ function edit(f, relpath)
     path = joinpath(ROOT, relpath)
     old = read(path, String)
     new = f(old)
-    new == old && error("trim_sparsearrays: no change in $relpath — an anchor is missing, refusing to build with SparseArrays still in.")
+    new == old && error("trim_sparsearrays: no change in $relpath, an anchor is missing, refusing to build with SparseArrays still in.")
     write(path, new)
     println("  patched $relpath")
 end

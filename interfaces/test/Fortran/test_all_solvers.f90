@@ -1,15 +1,10 @@
-! test_all_solvers.f90 — tests all solvers accessible via the Fortran interface.
+! Runs every solver of the Fortran interface, in double precision, on three
+! problems (the other precisions are tested in test_libkrylov.jl):
+!   SPD    : A = tridiag(-1, 2, -1), b = A * ones
+!   NONSYM : A = tridiag(-1, n, -1), b = A * ones
+!   LS     : the same matrix with m > n rows, for the least-squares solvers
 !
-! Three problem families (Float64 only; the C layer is tested for all precisions
-! in test_libkrylov.jl):
-!   SPD    : A = tridiag(-1, 2, -1),  b = A * ones,  x_true = ones
-!   NONSYM : A = tridiag(-1, n, -1),  b = A * ones,  x_true = ones
-!   LS     : A = tridiag(-1, n, -1) rectangular m x n,  b = A * ones
-!
-! Compile (after building libkrylov):
-!   gfortran -O2 -o test_all_solvers interfaces/test/Fortran/test_all_solvers.f90 \
-!       interfaces/build/lib/libkrylov.so
-!
+! Build with the commands of docs/src/interfaces/building.md.
 ! Exit code: 0 if all tests pass, 1 otherwise.
 
 program test_all_solvers
@@ -20,9 +15,7 @@ program test_all_solvers
   integer, parameter :: N = 20
   integer, parameter :: M = 30
 
-  ! -------------------------------------------------------------------------
   ! Problem matrices (flat row-major)
-  ! -------------------------------------------------------------------------
   real(c_double), target :: spd_A(N*N), spd_At(N*N), spd_b(N), spd_c(N)
   real(c_double), target :: spd_qd_b(N), spd_qd_c(N)   ! quasi-definite RHS for tricg/trimr
   real(c_double), target :: nsym_A(N*N), nsym_At(N*N), nsym_b(N), nsym_c(N)
@@ -31,7 +24,7 @@ program test_all_solvers
 
   integer :: n_pass, n_fail, i
 
-  ! Callback state — set before each test, read by cb_matvec_A / cb_matvec_At
+  ! Callback state, set before each test and read by cb_matvec_A and cb_matvec_At
   real(c_double), pointer :: cur_A(:)
   real(c_double), pointer :: cur_At(:)
   integer :: cur_m, cur_n
@@ -64,9 +57,7 @@ program test_all_solvers
   call do_transpose(ls_A, ls_At, M, N)
   call matvec(ls_A, M, N, [(1.0_c_double, i=1,N)], ls_b)
 
-  ! -------------------------------------------------------------------------
   ! Run tests
-  ! -------------------------------------------------------------------------
   n_pass = 0
   n_fail = 0
 
@@ -150,7 +141,7 @@ contains
     cur_m = m
     cur_n = n
 
-    ret = krylov_workspace_create(solver, int(m, c_int), int(n, c_int), &
+    ret = krylov_workspace_create(solver, int(m, c_int64_t), int(n, c_int64_t), &
                                   KRYLOV_FLOAT64, KRYLOV_CPU, c_null_ptr, ws)
     if (ret /= 0) then
       write(*,'(A,I0)') "FAIL  workspace_create returned ", ret
@@ -188,7 +179,7 @@ contains
 
     ! Check x ≈ ones
     allocate(x(n))
-    ret = krylov_get_x(ws, c_loc(x), int(n, c_int))
+    ret = krylov_get_x(ws, c_loc(x), int(n, c_int64_t))
     err = 0.0_c_double
     do i = 1, n
       err = err + (x(i) - 1.0_c_double)**2
@@ -205,7 +196,7 @@ contains
     ! Check y is finite when expected
     if (has_y) then
       allocate(y(y_size))
-      ret = krylov_get_y(ws, c_loc(y), int(y_size, c_int))
+      ret = krylov_get_y(ws, c_loc(y), int(y_size, c_int64_t))
       if (ret /= 0) then
         write(*,'(A,I0)') "FAIL  krylov_get_y returned ", ret
         deallocate(y)
@@ -226,27 +217,29 @@ contains
     n_pass = n_pass + 1
   end subroutine run
 
-  subroutine cb_matvec_A(x_ptr, y_ptr, userdata) bind(c)
+  function cb_matvec_A(x_ptr, y_ptr, userdata) bind(c) result(ret)
     use iso_c_binding
     type(c_ptr), value :: x_ptr, y_ptr, userdata
+    integer(c_int)          :: ret
     real(c_double), pointer :: x(:), y(:)
     call c_f_pointer(x_ptr, x, [cur_n])
     call c_f_pointer(y_ptr, y, [cur_m])
     call matvec(cur_A, cur_m, cur_n, x, y)
-  end subroutine cb_matvec_A
+    ret = 0
+  end function cb_matvec_A
 
-  subroutine cb_matvec_At(x_ptr, y_ptr, userdata) bind(c)
+  function cb_matvec_At(x_ptr, y_ptr, userdata) bind(c) result(ret)
     use iso_c_binding
     type(c_ptr), value :: x_ptr, y_ptr, userdata
+    integer(c_int)          :: ret
     real(c_double), pointer :: x(:), y(:)
     call c_f_pointer(x_ptr, x, [cur_m])
     call c_f_pointer(y_ptr, y, [cur_n])
     call matvec(cur_At, cur_n, cur_m, x, y)
-  end subroutine cb_matvec_At
+    ret = 0
+  end function cb_matvec_At
 
-  ! ---------------------------------------------------------------------------
   ! Dense matrix-vector product: y = A(m x n, row-major) * x(n)
-  ! ---------------------------------------------------------------------------
   subroutine matvec(A, m, n, x, y)
     real(c_double), intent(in)  :: A(*), x(n)
     real(c_double), intent(out) :: y(m)
@@ -288,7 +281,7 @@ contains
     end do
   end subroutine make_tridiag_rect
 
-  ! Transpose m×n → n×m (both row-major)
+  ! Transpose an m×n matrix into an n×m one (both row-major)
   subroutine do_transpose(A, At, m, n)
     real(c_double), intent(in)  :: A(m*n)
     real(c_double), intent(out) :: At(n*m)

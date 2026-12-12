@@ -1,18 +1,8 @@
 /*
- * basic_cg.c — minimal example: solve a 5x5 SPD system with CG.
+ * Solve a 5x5 symmetric positive definite system with CG.
+ * A = tridiag(-1, 2, -1) and b = [1, 0, 0, 0, 1], so the solution is all ones.
  *
- * A = tridiag(-1, 2, -1),  b = [1, 0, 0, 0, 1]^T
- *
- * Compile (after building libkrylov with juliac — see interfaces/README.md):
- *
- *   gcc -o basic_cg interfaces/examples/C/basic_cg.c \
- *       -I interfaces/build/include \
- *       interfaces/build/lib/libkrylov.so \
- *       -Wl,-rpath,'$ORIGIN/../lib/julia'
- *
- * Expected output:
- *   Solved: yes   niter: 3   time: ...
- *   x = [ 1.00  1.00  1.00  1.00  1.00 ]
+ * Build with the commands of docs/src/interfaces/building.md.
  */
 
 #include <stdio.h>
@@ -20,10 +10,6 @@
 #include <string.h>
 
 #include "krylov.h"
-
-/* -------------------------------------------------------------------------
- * Problem data
- * ------------------------------------------------------------------------- */
 
 #define N 5
 
@@ -35,7 +21,7 @@ typedef struct {
 } TriDiag;
 
 /* Matvec callback:  y = A * x  */
-static void matvec_A(const void *xv, void *yv, void *userdata)
+static int matvec_A(const void *xv, void *yv, void *userdata)
 {
   const double *x  = (const double *)xv;
   double       *y  = (double *)yv;
@@ -47,11 +33,16 @@ static void matvec_A(const void *xv, void *yv, void *userdata)
     if (i > 0)   y[i] += A->off[i-1] * x[i-1];
     if (i < n-1) y[i] += A->off[i]   * x[i+1];
   }
+  return 0;
 }
 
-/* -------------------------------------------------------------------------
- * main
- * ------------------------------------------------------------------------- */
+/* Print the return code and the message of the last error. */
+static void print_error(int ret)
+{
+  char msg[256];
+  krylov_last_error(msg, sizeof msg);
+  fprintf(stderr, "error %d: %s\n", ret, msg);
+}
 
 int main(void)
 {
@@ -61,53 +52,42 @@ int main(void)
   for (int i = 0; i < N;   i++) A.diag[i] = 2.0;
   for (int i = 0; i < N-1; i++) A.off[i]  = -1.0;
 
-  /* Right-hand side */
   double b[N] = {1.0, 0.0, 0.0, 0.0, 1.0};
-
-  /* Solution buffer */
   double x[N];
 
-  /* -----------------------------------------------------------------------
-   * Create workspace for CG, double precision, CPU
-   * --------------------------------------------------------------------- */
-  void *ws = NULL;
+  /* CG workspace in double precision */
+  KrylovWorkspace *ws = NULL;
   int ret = krylov_workspace_create(KRYLOV_CG, N, N,
                                     KRYLOV_FLOAT64, KRYLOV_CPU,
-                                    NULL,    /* workspace options (NULL = defaults) */
+                                    NULL,    /* default workspace options */
                                     &ws);
   if (ret != 0) {
-    fprintf(stderr, "krylov_workspace_create failed (%d)\n", ret);
+    print_error(ret);
     return 1;
   }
 
-  /* -----------------------------------------------------------------------
-   * Solve
-   * --------------------------------------------------------------------- */
   KrylovOptions opts = krylov_default_options();
   opts.atol = 1e-10;
   opts.rtol = 1e-10;
 
   ret = krylov_solve(ws,
-                     matvec_A,   /* y = A*x */
-                     NULL,       /* y = A'*x  (CG doesn't need it) */
-                     NULL,       /* no left preconditioner */
+                     matvec_A,   /* y = A x */
+                     NULL,       /* y = Aᴴ x, not used by CG */
+                     NULL,       /* no preconditioner */
                      NULL,       /* no right preconditioner */
-                     b,          /* right-hand side b (size m) */
-                     NULL,       /* c = NULL  (CG only needs one RHS) */
-                     &A,         /* userdata forwarded to matvec_A */
-                     &opts);     /* solver options (NULL = all defaults) */
+                     b,          /* right-hand side */
+                     NULL,       /* no second right-hand side */
+                     &A,         /* userdata, given to matvec_A */
+                     &opts);     /* solve options, NULL for the defaults */
   if (ret != 0) {
-    fprintf(stderr, "krylov_solve failed (%d)\n", ret);
+    print_error(ret);
     krylov_workspace_free(ws);
     return 1;
   }
 
-  /* -----------------------------------------------------------------------
-   * Retrieve results
-   * --------------------------------------------------------------------- */
   ret = krylov_get_x(ws, x, N);
   if (ret != 0) {
-    fprintf(stderr, "krylov_get_x failed (%d)\n", ret);
+    print_error(ret);
     krylov_workspace_free(ws);
     return 1;
   }
@@ -122,9 +102,6 @@ int main(void)
     printf(" %.2f", x[i]);
   printf(" ]\n");
 
-  /* -----------------------------------------------------------------------
-   * Free workspace
-   * --------------------------------------------------------------------- */
   krylov_workspace_free(ws);
 
   return 0;

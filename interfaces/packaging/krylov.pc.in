@@ -1,0 +1,19 @@
+# pkg-config file for libkrylov, the C and Fortran interface of Krylov.jl.
+# Relocatable: all paths are relative to the location of this file.
+#
+# C:        cc prog.c $(pkg-config --cflags --libs krylov)
+# Fortran:  gfortran prog.f90 $(pkg-config --cflags --libs krylov)
+#           (with `include 'krylov.f90'` after `implicit none`)
+#
+# Set PKG_CONFIG_PATH to the directory holding this file.
+
+prefix=${pcfiledir}/../..
+libdir=${prefix}/@KRYLOV_LIBDIR@
+includedir=${prefix}/include
+
+Name: krylov
+Description: C and Fortran interface to Krylov.jl (Krylov methods for linear systems, least-squares and least-norm problems)
+URL: https://github.com/JuliaSmoothOptimizers/Krylov.jl
+Version: @KRYLOV_VERSION@
+Libs: -L${libdir} -lkrylov@KRYLOV_RPATH_FLAG@
+Cflags: -I${includedir}

@@ -22,18 +22,18 @@
 # KRYLOV_CG = 0, KRYLOV_CR = 1, ..., KRYLOV_MINARES = 33
 
 # ---------------------------------------------------------------------------
-# KrylovWorkspaceOptionsC — Julia mirror of the KrylovWorkspaceOptions C struct.
+# Julia mirror of the C struct KrylovWorkspaceOptions.
 #
 # These are *construction-time* parameters, consumed by krylov_workspace_create
 # (the workspace is allocated there).  Sentinel 0 means "use solver default".
 # ---------------------------------------------------------------------------
 struct KrylovWorkspaceOptionsC
-    memory :: Cint   # 0 → 20 (GMRES / FGMRES / FOM / DIOM / DQGMRES / GPMR)
-    window :: Cint   # 0 → 5  (MINRES / SYMMLQ / LSQR / LSMR / LSLQ)
+    memory :: Cint   # 0 means 20 (GMRES, FGMRES, FOM, DIOM, DQGMRES, GPMR), 5 for block_gmres
+    window :: Cint   # 0 means 5 (MINRES, SYMMLQ, LSQR, LSMR, LSLQ)
 end
 
 # ---------------------------------------------------------------------------
-# KrylovOptionsC — Julia mirror of the KrylovOptions C struct (must match krylov.h).
+# Julia mirror of the C struct KrylovOptions (must match krylov.h).
 #
 # These are *solve-time* parameters, consumed by krylov_solve.
 # Sentinel values mean "use solver default":
@@ -47,16 +47,57 @@ end
 # c_stores.jl) and silently ignored by the rest.
 # ---------------------------------------------------------------------------
 struct KrylovOptionsC
-    atol               :: Cdouble   # NaN  → √eps(T) per precision
-    rtol               :: Cdouble   # NaN  → √eps(T) per precision
-    itmax              :: Cint      # 0    → solver default
+    atol               :: Cdouble   # NaN means √eps(T)
+    rtol               :: Cdouble   # NaN means √eps(T)
+    itmax              :: Cint      # 0 means the solver default
     verbose            :: Cint      # 0    = silent
     lambda             :: Cdouble   # 0.0  = no regularisation (LSQR / LSMR / CGLS / …)
-    tau                :: Cdouble   # NaN  → solver default (TriCG / TriMR : 1.0)
-    nu                 :: Cdouble   # NaN  → solver default (TriCG / TriMR : −1.0)
-    timemax            :: Cdouble   # NaN  → Inf (no time limit), in seconds; every solver
+    tau                :: Cdouble   # NaN means 1.0 (TriCG, TriMR)
+    nu                 :: Cdouble   # NaN means -1.0 (TriCG, TriMR)
+    timemax            :: Cdouble   # in seconds, NaN means no time limit
     radius             :: Cdouble   # 0.0  = no trust-region constraint (CG / CR / CGLS / CRLS / LSQR / LSMR)
     restart            :: Cint      # 0/1  restart GMRES(k) / FGMRES / FOM / block_gmres (uses `memory`)
     reorthogonalization :: Cint     # 0/1  reorthogonalize the Krylov basis (GMRES family, GPMR, block_gmres)
     linesearch         :: Cint      # 0/1  detect negative curvature (CG / CR / MINRES / MINRES-QLP)
+    history            :: Cint      # 0/1  record the residual norms (krylov_residual_norms)
+end
+
+# Options of krylov_default_options, also used when opts is NULL.
+_default_options() = KrylovOptionsC(NaN, NaN, Cint(0), Cint(0), 0.0, NaN, NaN,
+                                    NaN, 0.0, Cint(0), Cint(0), Cint(0), Cint(0))
+
+# ---------------------------------------------------------------------------
+# Stable codes of KrylovStatus for the status strings of Krylov.jl (must match krylov.h).
+# ---------------------------------------------------------------------------
+const STATUS_CODES = [
+  ("KRYLOV_STATUS_UNKNOWN",               0, "no solve yet, or a status that is not listed below"),
+  ("KRYLOV_STATUS_CONVERGED",             1, "the tolerances are satisfied"),
+  ("KRYLOV_STATUS_PARTIALLY_CONVERGED",   2, "only one of the two solutions satisfies the tolerances (BiLQR, TriLQR)"),
+  ("KRYLOV_STATUS_MAX_ITERATIONS",        3, "itmax iterations reached"),
+  ("KRYLOV_STATUS_TIME_LIMIT",            4, "timemax seconds reached"),
+  ("KRYLOV_STATUS_USER_EXIT",             5, "stopped at the request of the user"),
+  ("KRYLOV_STATUS_TRUST_REGION",          6, "the solution is on the trust-region boundary (radius > 0)"),
+  ("KRYLOV_STATUS_NONPOSITIVE_CURVATURE", 7, "nonpositive curvature detected (linesearch or radius)"),
+  ("KRYLOV_STATUS_BREAKDOWN",             8, "breakdown of the method"),
+  ("KRYLOV_STATUS_ILL_CONDITIONED",       9, "the condition number is too large"),
+  ("KRYLOV_STATUS_INCONSISTENT",         10, "the system seems inconsistent"),
+  ("KRYLOV_STATUS_NUMERICAL_ISSUES",     11, "numerical issues"),
+]
+
+# Maps a status string of Krylov.jl to its KrylovStatus code.
+function _status_code(s::String)::Cint
+  s == "unknown" && return Cint(0)
+  occursin("Only the", s) && return Cint(2)
+  (occursin("good enough", s) || occursin("small enough", s) || startswith(s, "found approximate") ||
+   s == "x is a zero-residual solution" || s == "x is a minimum least-squares solution") && return Cint(1)
+  s == "maximum number of iterations exceeded" && return Cint(3)
+  s == "time limit exceeded" && return Cint(4)
+  s == "user-requested exit" && return Cint(5)
+  s == "on trust-region boundary" && return Cint(6)
+  occursin("curvature", s) && return Cint(7)
+  occursin("reakdown", s) && return Cint(8)
+  occursin("condition number", s) && return Cint(9)
+  occursin("inconsistent", s) && return Cint(10)
+  occursin("numerical issues", s) && return Cint(11)
+  return Cint(0)
 end

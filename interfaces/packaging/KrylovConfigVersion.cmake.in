@@ -1,0 +1,36 @@
+# Version check for find_package(Krylov <version>) and find_package(Krylov <min>...<max>).
+# While the major version of Krylov.jl is 0, a minor release may break the API:
+# find_package(Krylov 0.10) only accepts 0.10.y, and find_package(Krylov 1.2) accepts 1.y with y >= 2.
+
+set(PACKAGE_VERSION "@KRYLOV_VERSION@")
+set(PACKAGE_VERSION_COMPATIBLE FALSE)
+
+if(PACKAGE_FIND_VERSION_RANGE)
+  # Version range (CMake >= 3.19): accept any version inside the range.
+  if(PACKAGE_VERSION VERSION_GREATER_EQUAL PACKAGE_FIND_VERSION_MIN AND
+     ((PACKAGE_FIND_VERSION_RANGE_MAX STREQUAL "INCLUDE" AND PACKAGE_VERSION VERSION_LESS_EQUAL PACKAGE_FIND_VERSION_MAX) OR
+      (PACKAGE_FIND_VERSION_RANGE_MAX STREQUAL "EXCLUDE" AND PACKAGE_VERSION VERSION_LESS PACKAGE_FIND_VERSION_MAX)))
+    set(PACKAGE_VERSION_COMPATIBLE TRUE)
+  endif()
+elseif(NOT PACKAGE_FIND_VERSION VERSION_GREATER PACKAGE_VERSION)
+  string(REPLACE "." ";" _krylov_parts "${PACKAGE_VERSION}")
+  list(GET _krylov_parts 0 _krylov_major)
+  list(GET _krylov_parts 1 _krylov_minor)
+  if(PACKAGE_FIND_VERSION_MAJOR EQUAL _krylov_major AND
+     (NOT _krylov_major EQUAL 0 OR PACKAGE_FIND_VERSION_MINOR EQUAL _krylov_minor))
+    set(PACKAGE_VERSION_COMPATIBLE TRUE)
+  endif()
+  if(PACKAGE_FIND_VERSION STREQUAL PACKAGE_VERSION)
+    set(PACKAGE_VERSION_EXACT TRUE)
+  endif()
+  unset(_krylov_parts)
+  unset(_krylov_major)
+  unset(_krylov_minor)
+endif()
+
+# The bundles are 64-bit. CMAKE_SIZEOF_VOID_P is not defined in a project
+# without languages, so only reject a known size different from 8.
+if(DEFINED CMAKE_SIZEOF_VOID_P AND NOT "${CMAKE_SIZEOF_VOID_P}" STREQUAL "" AND NOT "${CMAKE_SIZEOF_VOID_P}" EQUAL 8)
+  set(PACKAGE_VERSION "${PACKAGE_VERSION} (64bit)")
+  set(PACKAGE_VERSION_UNSUITABLE TRUE)
+endif()

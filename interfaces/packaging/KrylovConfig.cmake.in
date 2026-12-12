@@ -1,0 +1,57 @@
+# CMake package configuration file for libkrylov, the C and Fortran interface
+# of Krylov.jl. Relocatable: all paths are relative to the location of this file.
+#
+# Usage:
+#   find_package(Krylov @KRYLOV_VERSION@ REQUIRED)    # e.g. with -DKrylov_DIR=<bundle>/lib/cmake/Krylov
+#                                                     # or CMAKE_PREFIX_PATH=<bundle>
+#   target_link_libraries(my_target PRIVATE Krylov::krylov)
+#
+# Fortran: the include directory holds krylov.f90, to be used with
+# `include 'krylov.f90'` after `implicit none`.
+#
+# Defines the imported target Krylov::krylov and the variables
+#   Krylov_VERSION, Krylov_INCLUDE_DIR, Krylov_LIBRARY, Krylov_RUNTIME_DIR
+# Krylov_RUNTIME_DIR is the directory holding libkrylov and the bundled
+# Julia runtime; on Windows it must be in PATH (or the DLLs copied next to the
+# executable) when running the program.
+
+get_filename_component(_krylov_prefix "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+
+set(Krylov_VERSION "@KRYLOV_VERSION@")
+set(Krylov_INCLUDE_DIR "${_krylov_prefix}/include")
+
+if(WIN32)
+  set(Krylov_RUNTIME_DIR "${_krylov_prefix}/bin")
+  set(Krylov_LIBRARY "${Krylov_RUNTIME_DIR}/libkrylov.dll")
+  set(_krylov_implib "${Krylov_RUNTIME_DIR}/libkrylov.dll.a")
+elseif(APPLE)
+  set(Krylov_RUNTIME_DIR "${_krylov_prefix}/lib")
+  set(Krylov_LIBRARY "${Krylov_RUNTIME_DIR}/libkrylov.dylib")
+else()
+  set(Krylov_RUNTIME_DIR "${_krylov_prefix}/lib")
+  set(Krylov_LIBRARY "${Krylov_RUNTIME_DIR}/libkrylov.so")
+endif()
+
+if(NOT EXISTS "${Krylov_LIBRARY}" OR NOT EXISTS "${Krylov_INCLUDE_DIR}/krylov.h")
+  set(Krylov_FOUND FALSE)
+  set(Krylov_NOT_FOUND_MESSAGE "libkrylov bundle incomplete under ${_krylov_prefix}")
+  return()
+endif()
+
+if(NOT TARGET Krylov::krylov)
+  add_library(Krylov::krylov SHARED IMPORTED)
+  set_target_properties(Krylov::krylov PROPERTIES
+    IMPORTED_LOCATION "${Krylov_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${Krylov_INCLUDE_DIR}")
+  if(WIN32)
+    set_target_properties(Krylov::krylov PROPERTIES IMPORTED_IMPLIB "${_krylov_implib}")
+  elseif(APPLE)
+    set_target_properties(Krylov::krylov PROPERTIES IMPORTED_SONAME "@rpath/libkrylov.dylib")
+  else()
+    set_target_properties(Krylov::krylov PROPERTIES IMPORTED_SONAME "libkrylov.so")
+  endif()
+endif()
+
+unset(_krylov_prefix)
+unset(_krylov_implib)
+set(Krylov_FOUND TRUE)
