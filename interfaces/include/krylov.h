@@ -1,4 +1,4 @@
-/* krylov.h: C interface to Krylov.jl 0.10.12.
+/* krylov.h: C interface to Krylov.jl 0.10.13.
  *
  * SPDX-License-Identifier: MPL-2.0
  * Copyright (c) 2015-present: Alexis Montoison, Dominique Orban, and other contributors
@@ -25,7 +25,7 @@
 
 #define KRYLOV_VERSION_MAJOR 0
 #define KRYLOV_VERSION_MINOR 10
-#define KRYLOV_VERSION_PATCH 12
+#define KRYLOV_VERSION_PATCH 13
 
 #ifdef __cplusplus
 extern "C" {
