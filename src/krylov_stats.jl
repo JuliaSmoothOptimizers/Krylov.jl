@@ -1,4 +1,4 @@
-export SimpleStats, LsmrStats, LanczosStats, LanczosShiftStats, SymmlqStats, AdjointStats, LNLQStats, LSLQStats
+export SimpleStats, LsmrStats, LanczosStats, EigenStats, LanczosShiftStats, SymmlqStats, AdjointStats, LNLQStats, LSLQStats
 
 import Base.copyto!
 
@@ -151,6 +151,45 @@ function copyto!(dest :: LanczosStats, src :: LanczosStats)
   dest.indefinite       = src.indefinite
   dest.Anorm            = src.Anorm
   dest.Acond            = src.Acond
+  dest.allocation_timer = src.allocation_timer
+  dest.timer            = src.timer
+  dest.status           = src.status
+  return dest
+end
+
+"""
+Type for storing statistics returned by LANCZOS-EIGMIN.
+The fields are as follows:
+- niter
+- nrestart
+- solved
+- residuals
+- residual
+- allocation_timer
+- timer
+- status
+"""
+mutable struct EigenStats{T} <: KrylovStats{T}
+  niter            :: Int
+  nrestart         :: Int
+  solved           :: Bool
+  residuals        :: Vector{T}
+  residual         :: T
+  allocation_timer :: Float64
+  timer            :: Float64
+  status           :: String
+end
+
+function reset!(stats :: EigenStats)
+  empty!(stats.residuals)
+end
+
+function copyto!(dest :: EigenStats, src :: EigenStats)
+  dest.niter            = src.niter
+  dest.nrestart         = src.nrestart
+  dest.solved           = src.solved
+  dest.residuals        = copy(src.residuals)
+  dest.residual         = src.residual
   dest.allocation_timer = src.allocation_timer
   dest.timer            = src.timer
   dest.status           = src.status
