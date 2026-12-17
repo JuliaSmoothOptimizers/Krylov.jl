@@ -64,7 +64,7 @@ For an in-place variant that reuses memory across solves, see [`minres_qlp!`](@r
 If `radius > 0`:
  – if xₖ leaves the trust region, the solver returns the point where the segment from xₖ₋₁ to xₖ crosses the boundary;
  – if nonpositive curvature is detected at iteration k, the solver returns xₖ₋₁ + σd, where d is the (preconditioned) residual of xₖ₋₁ and σ > 0 is such that the point lies on the boundary (x₀ = 0). The direction d is stored in `workspace.npc_dir` and `stats.npcCount` is set to 1;
- – in both cases, `stats.status` is set to "on trust-region boundary".
+ – `stats.status` is set to "on trust-region boundary" in the first case and to "on trust-region boundary(npc)" in the second.
  Otherwise, the solver returns the same point as without trust region. When the system is found inconsistent, Tₖ is nearly singular and the last coefficient of xₖ is large, so xₖ often leaves the trust region and the first case applies.
  ‖xₖ‖ is computed as ‖tₖ‖, where xₖ = Wₖtₖ (Choi, Paige and Saunders, 2011). This is exact as long as the Lanczos vectors are orthonormal, so the constraint holds up to the loss of orthogonality.
  `radius > 0` cannot be combined with `linesearch` or with a warm start;
@@ -348,7 +348,7 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
           stats.niter = iter
           stats.inconsistent = false
           stats.timer = start_time |> ktimer
-          stats.status = radius > 0 ? "on trust-region boundary" : "nonpositive curvature"
+          stats.status = radius > 0 ? "on trust-region boundary(npc)" : "nonpositive curvature"
           workspace.warm_start = false
           stats.indefinite = true
           return workspace
