@@ -291,7 +291,7 @@
       @test stats.niter == 1
       @test stats.npcCount == 1
       @test stats.indefinite
-      @test stats.status == "on trust-region boundary"
+      @test stats.status == "on trust-region boundary(npc)"
       @test x ≈ radius * b / norm(b)
       @test real(dot(npc_dir, A * npc_dir)) ≤ 0
 
@@ -307,7 +307,7 @@
         @test k > 1
         @test stats.npcCount == 1
         @test stats.indefinite
-        @test stats.status == "on trust-region boundary"
+        @test stats.status == "on trust-region boundary(npc)"
         @test norm(x) ≈ radius
         xₖ₋₁ = xⱼ(A, b, k-1)
         rₖ₋₁ = b - A * xₖ₋₁
@@ -323,7 +323,7 @@
       A, b = symmetric_indefinite(FC=FC; shift=5)
       workspace = MinresQlpWorkspace(A, b)
       minres_qlp!(workspace, A, b, radius=0.1 * norm(b))
-      @test workspace.stats.status == "on trust-region boundary"
+      @test workspace.stats.status == "on trust-region boundary(npc)"
       A, b = symmetric_definite(FC=FC)
       minres_qlp!(workspace, A, b)
       @test workspace.stats.status == "solution good enough given atol and rtol"
@@ -344,6 +344,7 @@
       @test length(stats.residuals) == stats.niter + 1
       x, stats = minres_qlp(-A, b, radius=0.5, history=true)  # nonpositive curvature at k = 1
       @test stats.npcCount == 1
+      @test stats.status == "on trust-region boundary(npc)"
       @test stats.residuals ≈ [1.0, 1.5]
       @test stats.residuals[end] ≈ norm(b + A * x)
       A, b = sparse_laplacian(FC=FC)  # boundary crossed at k > 1, with a shift λ
@@ -356,6 +357,7 @@
       A, b = diagm(FC[-1.0; collect(1.0:19.0)]), FC[1.0; ones(19)]  # nonpositive curvature at k > 1
       x, stats = minres_qlp(A, b, radius=10 * norm(b), history=true, atol=0.0, rtol=0.0, Artol=0.0)
       @test stats.npcCount == 1
+      @test stats.status == "on trust-region boundary(npc)"
       @test stats.niter > 1
       @test stats.residuals[end] ≈ norm(b - A * x)
       @test length(stats.residuals) == stats.niter + 1
@@ -381,7 +383,8 @@
         workspace = MinresQlpWorkspace(A, b)
         minres_qlp!(workspace, A, b, radius=radius)
         x, stats, npc_dir = workspace.x, workspace.stats, workspace.npc_dir
-        if stats.status == "on trust-region boundary"
+        if startswith(stats.status, "on trust-region boundary")
+          @test (stats.status == "on trust-region boundary(npc)") == (stats.npcCount == 1)
           @test norm(x) ≈ radius
           @test q(A, b, x) < q(A, b, x_free)
           if stats.npcCount == 1
@@ -430,7 +433,7 @@
             @test stats.niter == ws_ref.stats.niter
             @test stats.npcCount == ws_ref.stats.npcCount
             @test x ≈ Dmh * ws_ref.x
-            if stats.status == "on trust-region boundary"
+            if startswith(stats.status, "on trust-region boundary")
               @test normD(x, d) ≈ radius
               r = b - A * x
               @test stats.residuals[end] ≈ sqrt(real(dot(r, r ./ d)))
@@ -450,7 +453,8 @@
         workspace = MinresQlpWorkspace(A, b)
         minres_qlp!(workspace, A, b, M=M, ldiv=ldiv, radius=10.0)
         x, stats, npc_dir = workspace.x, workspace.stats, workspace.npc_dir
-        if stats.status == "on trust-region boundary"
+        if startswith(stats.status, "on trust-region boundary")
+          @test (stats.status == "on trust-region boundary(npc)") == (stats.npcCount == 1)
           @test normD(x, d) ≈ 10.0
           @test q(A, b, x) < q(A, b, x_free)
           if stats.npcCount == 1
