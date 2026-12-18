@@ -63,7 +63,7 @@ For an in-place variant that reuses memory across solves, see [`minres_qlp!`](@r
 * `radius`: add the trust-region constraint ‖x‖ ≤ `radius` if `radius > 0`. Useful to compute a step in a trust-region method for optimization. With a preconditioner, ‖x‖ is the norm defined by the preconditioner, as in `cg`: ‖x‖² = xᴴM⁻¹x if `ldiv = false` and ‖x‖² = xᴴMx if `ldiv = true`. `M` must then also support `ldiv!` if `ldiv = false`, and `mul!` if `ldiv = true`.
 If `radius > 0`:
  – if xₖ leaves the trust region, the solver returns the point where the segment from xₖ₋₁ to xₖ crosses the boundary;
- – if nonpositive curvature is detected at iteration k, the solver returns xₖ₋₁ + σd, where d is the (preconditioned) residual of xₖ₋₁ and σ > 0 is such that the point lies on the boundary (x₀ = 0). The direction d is stored in `workspace.npc_dir` and `stats.npcCount` is set to 1;
+ – if nonpositive curvature (along the residual direction) is detected at iteration k, the solver returns xₖ₋₁ + σr, where r is the (preconditioned) residual at xₖ₋₁ and σ > 0 is such that the point lies on the boundary (x₀ = 0). The direction r is stored in `workspace.npc_dir` and `stats.npcCount` is set to 1;
  – `stats.status` is set to "on trust-region boundary" in the first case and to "on trust-region boundary(npc)" in the second.
  Otherwise, the solver returns the same point as without trust region. When the system is found inconsistent, Tₖ is nearly singular and the last coefficient of xₖ is large, so xₖ often leaves the trust region and the first case applies.
  ‖xₖ‖ is computed as ‖tₖ‖, where xₖ = Wₖtₖ (Choi, Paige and Saunders, 2011). This is exact as long as the Lanczos vectors are orthonormal, so the constraint holds up to the loss of orthogonality.
@@ -269,7 +269,7 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
 
       kaxpy!(n, -αₖ, M⁻¹vₖ, p)  # p ← p - αₖM⁻¹vₖ
 
-      MisI || mulorldiv!(vₖ₊₁, M, p, ldiv)  # βₖ₊₁vₖ₊₁ = MAvₖ - γₖvₖ₋₁ - αₖvₖ
+      MisI || mulorldiv!(vₖ₊₁, M, p, ldiv)  # βₖ₊₁vₖ₊₁ = MAvₖ - βₖvₖ₋₁ - αₖvₖ
 
       βₖ₊₁ = knorm_elliptic(m, vₖ₊₁, p)
 
@@ -323,6 +323,7 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
           cγ = cₖ₋₁ * λbarₖ
         end
         if cγ ≥ 0
+          # non-positive curvature detected along npc_dir
           if radius > 0
             # x ← xₖ₋₁ (x₀ = 0): inside the loop, x only holds the settled part of the iterate
             iter ≥ 3 && kaxpy!(n, τₖ₋₁, wₖ₋₁, x)
