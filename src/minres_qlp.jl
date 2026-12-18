@@ -248,7 +248,7 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
     overtimed = false
     stats.indefinite = false
 
-    while !(solved || tired || inconsistent || ill_cond_mach || breakdown || user_requested_exit || overtimed || on_boundary)
+    while !(solved || tired || inconsistent || ill_cond_mach || breakdown || user_requested_exit || overtimed)
       # Update iteration index.
       iter = iter + 1
 
@@ -439,14 +439,15 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
 
       # ‖xₖ‖ = ‖tₖ‖ in the trust-region norm, in which the columns of Wₖ are orthonormal (Choi, Paige and Saunders, 2011)
       if radius > 0
-        xₖ₋₁Norm = xₖNorm  # ≤ radius, otherwise the loop would have stopped
+        xₖ₋₁Norm = xₖNorm  # ≤ radius, otherwise the solver would have returned
         xₖNorm = hypot(xNorm_settled, τₖ₋₂, τₖ₋₁, τₖ)
         if xₖNorm > radius
+          # xₖ leaves the trust region. Store xₖ₋₁ = x + τ̂ₖ₋₁wₖ₋₁ + τ̂ₖwₖ before the directions are updated,
+          # in M⁻¹vₖ₋₁, which is no longer needed (it holds vₖ₊₁ if M ≠ I).
           on_boundary = true
-          # M⁻¹vₖ₋₁ (which holds vₖ₊₁ if M ≠ I) is no longer needed: store xₖ₋₁ in it
           kcopy!(n, M⁻¹vₖ₋₁, x)
-          kaxpy!(n, τ̂ₖ₋₁, wₖ₋₁, M⁻¹vₖ₋₁)
-          kaxpy!(n, τ̂ₖ, wₖ, M⁻¹vₖ₋₁)
+          iter ≥ 3 && kaxpy!(n, τ̂ₖ₋₁, wₖ₋₁, M⁻¹vₖ₋₁)
+          iter ≥ 2 && kaxpy!(n, τ̂ₖ, wₖ, M⁻¹vₖ₋₁)
         end
       end
 
@@ -481,12 +482,32 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
         (radius > 0) && (xNorm_settled = hypot(xNorm_settled, τₖ₋₂))
       end
 
-      # Update vₖ, M⁻¹vₖ₋₁, M⁻¹vₖ
-      if !on_boundary
-        MisI || kcopy!(n, vₖ, vₖ₊₁)  # vₖ ← vₖ₊₁
-        kcopy!(n, M⁻¹vₖ₋₁, M⁻¹vₖ)    # M⁻¹vₖ₋₁ ← M⁻¹vₖ
-        kcopy!(n, M⁻¹vₖ, p)          # M⁻¹vₖ ← p
+      # xₖ leaves the trust region: return the point where the segment [xₖ₋₁, xₖ] crosses the boundary
+      if on_boundary
+        xₖ₋₁ = M⁻¹vₖ₋₁
+        iter ≥ 2 && kaxpy!(n, τₖ₋₁, wₖ₋₁, x)
+        kaxpy!(n, τₖ, wₖ, x)          # x ← xₖ
+        kaxpy!(n, -one(FC), xₖ₋₁, x)  # x ← xₖ - xₖ₋₁
+        # x ← xₖ₋₁ + σ(xₖ - xₖ₋₁) on the boundary, with ‖xₖ₋₁‖ = ‖tₖ₋₁‖ ≤ radius
+        σ = maximum(to_boundary(n, xₖ₋₁, x, p, radius; xNorm2 = xₖ₋₁Norm * xₖ₋₁Norm, M = M, ldiv = !ldiv))
+        kaxpby!(n, one(FC), xₖ₋₁, σ, x)
+        # ‖(1 - σ)rₖ₋₁ + σrₖ‖ with ⟨rₖ₋₁, rₖ⟩ = ‖rₖ‖²
+        rNorm = sqrt((1 - σ)^2 * ζbarₖ^2 + σ * (2 - σ) * ζbarₖ₊₁^2)
+        history && push!(rNorms, rNorm)
+        (verbose > 0) && @printf(iostream, "trust-region boundary reached:  ‖xₖ‖ = %e > radius = %e\n", xₖNorm, radius)
+        stats.niter = iter
+        stats.solved = true
+        stats.inconsistent = false
+        stats.timer = start_time |> ktimer
+        stats.status = "on trust-region boundary"
+        workspace.warm_start = false
+        return workspace
       end
+
+      # Update vₖ, M⁻¹vₖ₋₁, M⁻¹vₖ
+      MisI || kcopy!(n, vₖ, vₖ₊₁)  # vₖ ← vₖ₊₁
+      kcopy!(n, M⁻¹vₖ₋₁, M⁻¹vₖ)    # M⁻¹vₖ₋₁ ← M⁻¹vₖ
+      kcopy!(n, M⁻¹vₖ, p)          # M⁻¹vₖ ← p
 
       # Update ‖rₖ‖ estimate
       # ‖ rₖ ‖ = |ζbarₖ₊₁|
@@ -562,18 +583,6 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
       kaxpy!(n, τₖ, wₖ, x)
     end
 
-    if on_boundary
-      # x ← xₖ₋₁ + σ(xₖ - xₖ₋₁) on the boundary, with xₖ₋₁ stored in M⁻¹vₖ₋₁ and ‖xₖ₋₁‖ = ‖tₖ₋₁‖ ≤ radius.
-      # If the system was also found inconsistent at this iteration, the last term of xₖ was not added above.
-      inconsistent && kaxpy!(n, τₖ, wₖ, x)
-      xₖ₋₁ = M⁻¹vₖ₋₁
-      kaxpy!(n, -one(FC), xₖ₋₁, x)
-      σ = maximum(to_boundary(n, xₖ₋₁, x, p, radius; xNorm2 = xₖ₋₁Norm * xₖ₋₁Norm, M = M, ldiv = !ldiv))
-      kaxpby!(n, one(FC), xₖ₋₁, σ, x)
-      # (1 - σ)rₖ₋₁ + σrₖ with ⟨rₖ₋₁, rₖ⟩ = ‖rₖ‖²
-      history && (rNorms[end] = sqrt((1 - σ)^2 * rNorms[end-1]^2 + σ * (2 - σ) * rNorms[end]^2))
-    end
-
     # Termination status
     tired               && (status = "maximum number of iterations exceeded")
     ill_cond_mach       && (status = "condition number seems too large for this machine")
@@ -582,7 +591,6 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
     solved              && (status = "solution good enough given atol and rtol")
     user_requested_exit && (status = "user-requested exit")
     overtimed           && (status = "time limit exceeded")
-    on_boundary         && (status = "on trust-region boundary")
 
     # Update x
     warm_start && kaxpy!(n, one(FC), Δx, x)
@@ -590,7 +598,7 @@ kwargs_minres_qlp = (:M, :ldiv, :radius, :linesearch, :λ, :atol, :rtol, :Artol,
 
    # Update stats
     stats.niter = iter
-    stats.solved = solved || on_boundary
+    stats.solved = solved
     stats.inconsistent = inconsistent
     stats.timer = start_time |> ktimer
     stats.status = status

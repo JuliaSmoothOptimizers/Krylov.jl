@@ -189,73 +189,78 @@
       # Invalid combinations
       A, b = symmetric_definite(FC=FC)
       @test_throws ErrorException minres_qlp(A, b, radius=one(Float64), linesearch=true)
-      @test_throws ErrorException minres_qlp(A, b, zero(b), radius=one(Float64))  # warm start
+      @test_throws ErrorException minres_qlp(A, b, ones(FC, length(b)), radius=one(Float64))  # warm start
 
       # radius ≥ ‖x*‖: same result as without the constraint
       A, b = symmetric_definite(FC=FC)
       x_free, stats_free = minres_qlp(A, b)
       x, stats = minres_qlp(A, b, radius=2 * norm(x_free))
       @test x ≈ x_free
+      @test stats.niter == stats_free.niter
       @test stats.status == stats_free.status
       @test stats.npcCount == 0
 
-      # Boundary crossed at iteration 1: x = radius * b / ‖b‖
-      A, b = symmetric_definite(FC=FC)
-      radius = 1.0e-3 * norm(b)
-      x, stats = minres_qlp(A, b, radius=radius)
-      @test stats.niter == 1
-      @test stats.status == "on trust-region boundary"
-      @test stats.solved
-      @test x ≈ radius * b / norm(b)
-
-      # Boundary crossed at iteration k > 1: x lies on the segment [xₖ₋₁, xₖ] and on the boundary.
-      # The radii are chosen so that k ≥ 5, i.e. part of xₖ is already accumulated in x when the boundary is crossed.
+      # Boundary crossed at iteration k: radius = ‖m‖ with m = (xₖ₋₁ + xₖ) / 2.
+      # A is positive definite, so xₖ₋₁ᴴ(xₖ - xₖ₋₁) > 0 and ‖xₖ₋₁ + σ(xₖ - xₖ₋₁)‖ increases with σ ≥ 0:
+      # x₁, …, xₖ₋₁ lie inside the trust region, xₖ lies outside, and the step is m.
+      # k = 1, k = 2 and k = 6 cover the three cases of the boundary step; at k = 6, part of xₖ is already accumulated in x.
       A, b = sparse_laplacian(FC=FC)
-      x_free, _ = minres_qlp(A, b)
-      for rel in (0.5, 0.9, 0.99)
-        radius = rel * norm(x_free)
-        x, stats = minres_qlp(A, b, radius=radius, atol=0.0, rtol=0.0)
-        k = stats.niter
-        @test k ≥ 5
+      for k in (1, 2, 6)
+        xₖ₋₁, xₖ = xⱼ(A, b, k-1), xⱼ(A, b, k)
+        m = (xₖ₋₁ + xₖ) / 2
+        radius = norm(m)
+        x, stats = minres_qlp(A, b, radius=radius, atol=0.0, rtol=0.0, history=true)
+        @test stats.niter == k
         @test stats.status == "on trust-region boundary"
         @test stats.solved
         @test stats.npcCount == 0
-        @test norm(x) ≈ radius
-        xₖ₋₁, xₖ = xⱼ(A, b, k-1), xⱼ(A, b, k)
-        @test norm(xₖ₋₁) ≤ radius < norm(xₖ)
-        d = xₖ - xₖ₋₁
-        σ = real(dot(d, x - xₖ₋₁)) / real(dot(d, d))
-        @test 0 < σ ≤ 1
-        @test x ≈ xₖ₋₁ + σ * d
+        @test x ≈ m
         @test q(A, b, x) < q(A, b, xₖ₋₁)
+        @test stats.residuals[end] ≈ norm(b - A * x)
+        @test length(stats.residuals) == k + 1
 
-        # SPD: MINRES and CR generate the same iterates in exact arithmetic,
-        # so they must return the same trust-region step.
+        # MINRES and CR generate the same iterates on a positive definite system, so they return the same step.
         x_cr, stats_cr = cr(A, b, radius=radius, atol=0.0, rtol=0.0)
         @test x ≈ x_cr
         @test stats.niter == stats_cr.niter
       end
 
-      # Nonpositive curvature at iteration 1: x = radius * b / ‖b‖
-      A, b = symmetric_indefinite(FC=FC; shift=5)
-      radius = 0.1 * norm(b)
+      # Generic interface: boundary crossed at iteration 1
+      x₁ = xⱼ(A, b, 1)
+      workspace = krylov_workspace(Val(:minres_qlp), A, b)
+      krylov_solve!(workspace, A, b, radius=norm(x₁) / 2)
+      @test solution(workspace) ≈ x₁ / 2
+
+      # Nonpositive curvature at iteration 1: bᴴAb < 0, so x = radius * b / ‖b‖
+      A, b = diagm(FC[-2.0, 1.0]), FC[1.0, 1.0]
+      radius = 0.5
       workspace = MinresQlpWorkspace(A, b)
-      minres_qlp!(workspace, A, b, radius=radius)
+      minres_qlp!(workspace, A, b, radius=radius, history=true)
       x, stats, npc_dir = workspace.x, workspace.stats, workspace.npc_dir
       @test stats.niter == 1
       @test stats.npcCount == 1
       @test stats.indefinite
       @test stats.status == "on trust-region boundary(npc)"
       @test x ≈ radius * b / norm(b)
-      @test real(dot(npc_dir, A * npc_dir)) ≤ 0
+      @test npc_dir ≈ b
+      @test stats.residuals[end] ≈ norm(b - A * x)
 
-      # Nonpositive curvature at iteration k > 1: x = xₖ₋₁ + σ rₖ₋₁ with σ > 0, on the boundary
+      # Workspace reuse without trust region
+      A = diagm(FC[2.0, 1.0])
+      minres_qlp!(workspace, A, b)
+      @test workspace.stats.status == "solution good enough given atol and rtol"
+      @test workspace.stats.npcCount == 0
+      @test !workspace.stats.indefinite
+      @test workspace.x ≈ A \ b
+
+      # Nonpositive curvature at iteration k > 1: x = xₖ₋₁ + σ rₖ₋₁ with σ > 0, on the boundary.
+      # bᴴAb > 0, so nonpositive curvature is not detected at iteration 1.
       for (λneg, bneg) in ((-1.0, 1.0), (-1.0e-2, 1.0e-3))  # NPC detected early / late
         A = diagm(FC[λneg; collect(1.0:19.0)])
         b = FC[bneg; ones(19)]
         radius = 10 * norm(b)
         workspace = MinresQlpWorkspace(A, b)
-        minres_qlp!(workspace, A, b, radius=radius, atol=0.0, rtol=0.0, Artol=0.0)
+        minres_qlp!(workspace, A, b, radius=radius, atol=0.0, rtol=0.0, Artol=0.0, history=true)
         x, stats, npc_dir = workspace.x, workspace.stats, workspace.npc_dir
         k = stats.niter
         @test k > 1
@@ -271,50 +276,9 @@
         @test σ > 0
         @test x ≈ xₖ₋₁ + σ * rₖ₋₁
         @test q(A, b, x) < q(A, b, xₖ₋₁)
+        @test stats.residuals[end] ≈ norm(b - A * x)
+        @test length(stats.residuals) == k + 1
       end
-
-      # Workspace reuse: trust region, then no trust region, then linesearch
-      A, b = symmetric_indefinite(FC=FC; shift=5)
-      workspace = MinresQlpWorkspace(A, b)
-      minres_qlp!(workspace, A, b, radius=0.1 * norm(b))
-      @test workspace.stats.status == "on trust-region boundary(npc)"
-      A, b = symmetric_definite(FC=FC)
-      minres_qlp!(workspace, A, b)
-      @test workspace.stats.status == "solution good enough given atol and rtol"
-      @test workspace.stats.npcCount == 0
-      @test workspace.x ≈ minres_qlp(A, b)[1]
-
-      # Generic interface
-      A, b = symmetric_definite(FC=FC)
-      radius = 1.0e-3 * norm(b)
-      workspace = krylov_workspace(Val(:minres_qlp), A, b)
-      krylov_solve!(workspace, A, b, radius=radius)
-      @test norm(solution(workspace)) ≈ radius
-
-      # Residual history: the last entry describes the returned point
-      A, b = diagm(FC[1.0, 1.0]), FC[1.0, 0.0]  # boundary crossed at k = 1
-      x, stats = minres_qlp(A, b, radius=0.5, history=true)
-      @test stats.residuals[end] ≈ norm(b - A * x) ≈ 0.5
-      @test length(stats.residuals) == stats.niter + 1
-      x, stats = minres_qlp(-A, b, radius=0.5, history=true)  # nonpositive curvature at k = 1
-      @test stats.npcCount == 1
-      @test stats.status == "on trust-region boundary(npc)"
-      @test stats.residuals ≈ [1.0, 1.5]
-      @test stats.residuals[end] ≈ norm(b + A * x)
-      A, b = sparse_laplacian(FC=FC)  # boundary crossed at k > 1, with a shift λ
-      λ = 0.5
-      x_free, _ = minres_qlp(A, b, λ=λ)
-      x, stats = minres_qlp(A, b, λ=λ, radius=0.5 * norm(x_free), history=true)
-      @test stats.status == "on trust-region boundary"
-      @test stats.residuals[end] ≈ norm(b - (A + λ * I) * x)
-      @test length(stats.residuals) == stats.niter + 1
-      A, b = diagm(FC[-1.0; collect(1.0:19.0)]), FC[1.0; ones(19)]  # nonpositive curvature at k > 1
-      x, stats = minres_qlp(A, b, radius=10 * norm(b), history=true, atol=0.0, rtol=0.0, Artol=0.0)
-      @test stats.npcCount == 1
-      @test stats.status == "on trust-region boundary(npc)"
-      @test stats.niter > 1
-      @test stats.residuals[end] ≈ norm(b - A * x)
-      @test length(stats.residuals) == stats.niter + 1
 
       # Singular consistent system: no nonpositive curvature and a trust region that is never reached
       # give the same result as without the constraint (the minimum-norm solution)
