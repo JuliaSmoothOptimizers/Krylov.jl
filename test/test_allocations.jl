@@ -1,5 +1,6 @@
 # A keyword argument call from global scope allocates on Julia 1.10
 allocated_with_W(solver!, workspace, A, b, W) = @allocated solver!(workspace, A, b; W)
+allocated_with_radius(solver!, workspace, A, b, radius; M=I) = @allocated solver!(workspace, A, b; radius, M)
 
 @testset "allocations" begin
 
@@ -166,6 +167,18 @@ allocated_with_W(solver!, workspace, A, b, W) = @allocated solver!(workspace, A,
         workspace = MinresQlpWorkspace(A, b)
         minres_qlp!(workspace, A, b)  # warmup
         inplace_minres_qlp_bytes = @allocated minres_qlp!(workspace, A, b)
+        @test inplace_minres_qlp_bytes == 0
+
+        radius = norm(workspace.x) / 2
+        allocated_with_radius(minres_qlp!, workspace, A, b, radius)  # warmup, allocates npc_dir
+        inplace_minres_qlp_bytes = allocated_with_radius(minres_qlp!, workspace, A, b, radius)
+        @test workspace.stats.status == "on trust-region boundary"
+        @test inplace_minres_qlp_bytes == 0
+
+        M = Diagonal(collect(range(0.5, 2.0, length=n)))
+        allocated_with_radius(minres_qlp!, workspace, A, b, radius; M)  # warmup, allocates vₖ
+        inplace_minres_qlp_bytes = allocated_with_radius(minres_qlp!, workspace, A, b, radius; M)
+        @test workspace.stats.status == "on trust-region boundary"
         @test inplace_minres_qlp_bytes == 0
       end
 
