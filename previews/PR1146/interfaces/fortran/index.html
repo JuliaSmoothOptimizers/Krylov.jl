@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="referrer" content="no-referrer"/><title>Fortran interface · Krylov.jl</title><meta name="title" content="Fortran interface · Krylov.jl"/><meta property="og:title" content="Fortran interface · Krylov.jl"/><meta property="twitter:title" content="Fortran interface · Krylov.jl"/><meta name="description" content="Documentation for Krylov.jl."/><meta property="og:description" content="Documentation for Krylov.jl."/><meta property="twitter:description" content="Documentation for Krylov.jl."/><script data-outdated-warner src="../../assets/warner.js"></script><link href="https://cdnjs.cloudflare.com/ajax/libs/lato-font/3.0.0/css/lato-font.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/juliamono/0.63.2/juliamono.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/fontawesome.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/solid.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/brands.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.8/katex.min.css" rel="stylesheet" type="text/css"/><script>documenterBaseURL="../.."</script><script src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.6/require.min.js" data-main="../../assets/documenter.js"></script><script src="../../search_index.js"></script><script src="../../siteinfo.js"></script><script src="../../../versions.js"></script><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-mocha.css" data-theme-name="catppuccin-mocha"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-macchiato.css" data-theme-name="catppuccin-macchiato"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-frappe.css" data-theme-name="catppuccin-frappe"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-latte.css" data-theme-name="catppuccin-latte"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-dark.css" data-theme-name="documenter-dark" data-theme-primary-dark/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-light.css" data-theme-name="documenter-light" data-theme-primary/><script src="../../assets/themeswap.js"></script><link href="../../assets/style.css" rel="stylesheet" type="text/css"/></head><body><div id="documenter"><nav class="docs-sidebar"><a class="docs-logo" href="../../"><img src="../../assets/logo.png" alt="Krylov.jl logo"/></a><div class="docs-package-name"><span class="docs-autofit"><a href="../../">Krylov.jl</a></span></div><button class="docs-search-query input is-rounded is-small is-clickable my-2 mx-auto py-1 px-2" id="documenter-search-query">Search docs (Ctrl + /)</button><ul class="docs-menu"><li><a class="tocitem" href="../../">Home</a></li><li><input class="collapse-toggle" id="menuitem-2" type="checkbox" checked/><label class="tocitem" for="menuitem-2"><span class="docs-label">C and Fortran interfaces</span><i class="docs-chevron"></i></label><ul class="collapsed"><li><a class="tocitem" href="../overview/">Overview</a></li><li><a class="tocitem" href="../reference/">Reference</a></li><li><a class="tocitem" href="../building/">Building libkrylov</a></li><li><a class="tocitem" href="../c/">C interface</a></li><li class="is-active"><a class="tocitem" href>Fortran interface</a><ul class="internal"><li><a class="tocitem" href="#Example"><span>Example</span></a></li><li><a class="tocitem" href="#Block-example"><span>Block example</span></a></li><li><a class="tocitem" href="#Fortran-specifics"><span>Fortran specifics</span></a></li><li><a class="tocitem" href="#More-examples"><span>More examples</span></a></li></ul></li></ul></li><li><a class="tocitem" href="../../processes/">Krylov processes</a></li><li><a class="tocitem" href="../../block_processes/">Block Krylov processes</a></li><li><input class="collapse-toggle" id="menuitem-5" type="checkbox"/><label class="tocitem" for="menuitem-5"><span class="docs-label">Krylov methods</span><i class="docs-chevron"></i></label><ul class="collapsed"><li><a class="tocitem" href="../../solvers/spd/">Hermitian positive definite linear systems</a></li><li><a class="tocitem" href="../../solvers/sid/">Hermitian indefinite linear systems</a></li><li><a class="tocitem" href="../../solvers/unsymmetric/">Non-Hermitian square linear systems</a></li><li><a class="tocitem" href="../../solvers/ln/">Least-norm problems</a></li><li><a class="tocitem" href="../../solvers/ls/">Least-squares problems</a></li><li><a class="tocitem" href="../../solvers/as/">Adjoint systems</a></li><li><a class="tocitem" href="../../solvers/sp_sqd/">Saddle-point and Hermitian quasi-definite systems</a></li><li><a class="tocitem" href="../../solvers/gsp/">Generalized saddle-point and non-Hermitian partitioned systems</a></li></ul></li><li><a class="tocitem" href="../../block_krylov/">Block Krylov methods</a></li><li><a class="tocitem" href="../../inplace/">In-place methods</a></li><li><a class="tocitem" href="../../generic_interface/">Generic interface</a></li><li><a class="tocitem" href="../../storage/">Storage requirements</a></li><li><a class="tocitem" href="../../preconditioners/">Preconditioners</a></li><li><a class="tocitem" href="../../gpu/">GPU support</a></li><li><a class="tocitem" href="../../warm-start/">Warm-start</a></li><li><a class="tocitem" href="../../matrix_free/">Matrix-free operators</a></li><li><a class="tocitem" href="../../callbacks/">Callbacks</a></li><li><a class="tocitem" href="../../custom_workspaces/">Custom workspaces</a></li><li><a class="tocitem" href="../../tips/">Performance tips</a></li><li><input class="collapse-toggle" id="menuitem-17" type="checkbox"/><label class="tocitem" for="menuitem-17"><span class="docs-label">Tutorials</span><i class="docs-chevron"></i></label><ul class="collapsed"><li><a class="tocitem" href="../../examples/cg/">CG</a></li><li><a class="tocitem" href="../../examples/car/">CAR</a></li><li><a class="tocitem" href="../../examples/cg_lanczos_shift/">CG-LANCZOS-SHIFT</a></li><li><a class="tocitem" href="../../examples/symmlq/">SYMMLQ</a></li><li><a class="tocitem" href="../../examples/minres_qlp/">MINRES-QLP</a></li><li><a class="tocitem" href="../../examples/minares/">MINARES</a></li><li><a class="tocitem" href="../../examples/tricg/">TriCG</a></li><li><a class="tocitem" href="../../examples/trimr/">TriMR</a></li><li><a class="tocitem" href="../../examples/usymlqr/">USYMLQR</a></li><li><a class="tocitem" href="../../examples/bicgstab/">BICGSTAB</a></li><li><a class="tocitem" href="../../examples/dqgmres/">DQGMRES</a></li><li><a class="tocitem" href="../../examples/block_gmres/">BLOCK-GMRES</a></li><li><a class="tocitem" href="../../examples/cgne/">CGNE</a></li><li><a class="tocitem" href="../../examples/crmr/">CRMR</a></li><li><a class="tocitem" href="../../examples/craig/">CRAIG</a></li><li><a class="tocitem" href="../../examples/craigmr/">CRAIGMR</a></li><li><a class="tocitem" href="../../examples/cgls/">CGLS</a></li><li><a class="tocitem" href="../../examples/cgls_lanczos_shift/">CGLS-LANCZOS-SHIFT</a></li><li><a class="tocitem" href="../../examples/crls/">CRLS</a></li><li><a class="tocitem" href="../../examples/lsqr/">LSQR</a></li><li><a class="tocitem" href="../../examples/lsmr/">LSMR</a></li></ul></li><li><a class="tocitem" href="../../api/">API</a></li><li><a class="tocitem" href="../../reference/">Reference</a></li></ul><div class="docs-version-selector field has-addons"><div class="control"><span class="docs-label button is-static is-size-7">Version</span></div><div class="docs-selector control is-expanded"><div class="select is-fullwidth is-size-7"><select id="documenter-version-selector"></select></div></div></div></nav><div class="docs-main"><header class="docs-navbar"><a class="docs-sidebar-button docs-navbar-link fa-solid fa-bars is-hidden-desktop" id="documenter-sidebar-button" href="#"></a><nav class="breadcrumb"><ul class="is-hidden-mobile"><li><a class="is-disabled">C and Fortran interfaces</a></li><li class="is-active"><a href>Fortran interface</a></li></ul><ul class="is-hidden-tablet"><li class="is-active"><a href>Fortran interface</a></li></ul></nav><div class="docs-right"><a class="docs-navbar-link" href="https://github.com/JuliaSmoothOptimizers/Krylov.jl" title="View the repository on GitHub"><span class="docs-icon fa-brands"></span><span class="docs-label is-hidden-touch">GitHub</span></a><a class="docs-navbar-link" href="https://github.com/JuliaSmoothOptimizers/Krylov.jl/blob/main/docs/src/interfaces/fortran.md" title="Edit source on GitHub"><span class="docs-icon fa-solid"></span></a><a class="docs-settings-button docs-navbar-link fa-solid fa-gear" id="documenter-settings-button" href="#" title="Settings"></a><a class="docs-article-toggle-button fa-solid fa-chevron-up" id="documenter-article-toggle-button" href="javascript:;" title="Collapse all docstrings"></a></div></header><article class="content" id="documenter-page"><h1 id="fortran-interface"><a class="docs-heading-anchor" href="#fortran-interface">Fortran interface</a><a id="fortran-interface-1"></a><a class="docs-heading-anchor-permalink" href="#fortran-interface" title="Permalink"></a></h1><p>A Fortran program uses <code>iso_c_binding</code>, includes <code>krylov.f90</code> after <code>implicit none</code>, and links against <code>libkrylov</code>. <a href="../building/#building-libkrylov">Building libkrylov</a> gives the compilation commands. This page contains complete Fortran programs, and the <a href="../reference/#reference-interfaces">reference</a> describes the API that they use.</p><h2 id="Example"><a class="docs-heading-anchor" href="#Example">Example</a><a id="Example-1"></a><a class="docs-heading-anchor-permalink" href="#Example" title="Permalink"></a></h2><p>The program <a href="https://github.com/JuliaSmoothOptimizers/Krylov.jl/blob/main/interfaces/examples/Fortran/basic_cg.f90"><code>examples/Fortran/basic_cg.f90</code></a> is the Fortran version of the <a href="../overview/#quickstart-interfaces">Quickstart</a>. It solves a 5×5 symmetric positive definite tridiagonal system with CG.</p><pre><code class="language-fortran hljs">program basic_cg
+  use iso_c_binding
+  implicit none
+  include &#39;krylov.f90&#39;
+
+  integer(c_int64_t), parameter :: n = 5
+  real(c_double), target      :: diag(n), off(n-1), b(n), x(n)
+  type(KrylovOptions), target :: opts
+  type(c_ptr)                 :: ws
+  integer(c_int)              :: ret
+
+  diag = 2.0_c_double ; off = -1.0_c_double
+  b = 0.0_c_double ; b(1) = 1.0_c_double ; b(n) = 1.0_c_double
+
+  ret = krylov_workspace_create(KRYLOV_CG, n, n, KRYLOV_FLOAT64, KRYLOV_CPU, &amp;
+                                c_null_ptr, ws)
+
+  opts = krylov_default_options()
+  opts%atol = 1d-10 ; opts%rtol = 1d-10
+  ret = krylov_solve(ws, c_funloc(matvec_A), c_null_funptr, c_null_funptr, &amp;
+                     c_null_funptr, c_loc(b), c_null_ptr, c_loc(diag), c_loc(opts))
+  ret = krylov_get_x(ws, c_loc(x), n)
+
+  write(*,*) &quot;Solved:&quot;, krylov_is_solved(ws) == 1, &quot;  niter:&quot;, krylov_niter(ws)
+  write(*,&#39;(5F6.2)&#39;) x
+
+  ret = krylov_workspace_free(ws)
+
+contains
+  function matvec_A(x_ptr, y_ptr, userdata) bind(c) result(ret)
+    type(c_ptr), value :: x_ptr, y_ptr, userdata
+    integer(c_int) :: ret
+    real(c_double), pointer :: xv(:), yv(:), dg(:)
+    integer :: i
+    call c_f_pointer(x_ptr, xv, [n]) ; call c_f_pointer(y_ptr, yv, [n])
+    call c_f_pointer(userdata, dg, [n])
+    do i = 1, n
+      yv(i) = dg(i)*xv(i)
+      if (i &gt; 1) yv(i) = yv(i) - xv(i-1)
+      if (i &lt; n) yv(i) = yv(i) - xv(i+1)
+    end do
+    ret = 0
+  end function
+end program</code></pre><h2 id="Block-example"><a class="docs-heading-anchor" href="#Block-example">Block example</a><a id="Block-example-1"></a><a class="docs-heading-anchor-permalink" href="#Block-example" title="Permalink"></a></h2><p>The program <a href="https://github.com/JuliaSmoothOptimizers/Krylov.jl/blob/main/interfaces/examples/Fortran/block_gmres.f90"><code>examples/Fortran/block_gmres.f90</code></a> solves <code>A X = B</code> for several right-hand sides at once with block GMRES. Blocks are ordinary two-dimensional Fortran arrays, and <code>B</code> must have full column rank (see <a href="../reference/#ref-block">Block Krylov solvers</a>). Replace <code>KRYLOV_BLOCK_GMRES</code> with <code>KRYLOV_BLOCK_MINRES</code> to use block MINRES.</p><pre><code class="language-fortran hljs">program block_gmres
+  use iso_c_binding
+  implicit none
+  include &#39;krylov.f90&#39;
+
+  integer(c_int64_t), parameter :: n = 16  ! operator dimension
+  integer(c_int64_t), parameter :: p = 3   ! number of right-hand sides (block width)
+
+  real(c_double), target :: Xtrue(n,p), B(n,p), X(n,p)
+  type(KrylovOptions), target :: opts
+  type(c_ptr)    :: ws
+  integer(c_int) :: ret
+  integer        :: i, j
+  real(c_double) :: t
+
+  ! X_true with independent columns, then B = A * X_true.
+  do j = 1, p
+    do i = 1, n
+      t = real(i, c_double) / n
+      if (j == 1) then
+        Xtrue(i,j) = 1.0_c_double
+      else if (j == 2) then
+        Xtrue(i,j) = t
+      else
+        Xtrue(i,j) = t*t
+      end if
+    end do
+  end do
+  call apply_A(Xtrue, B, int(p))
+
+  ! Create a block workspace, solve, retrieve the n x p solution block.
+  ret = krylov_block_workspace_create(KRYLOV_BLOCK_GMRES, n, n, p,        &amp;
+                                      KRYLOV_FLOAT64, KRYLOV_CPU,          &amp;
+                                      c_null_ptr, ws)
+
+  opts = krylov_default_options()
+  opts%atol = 1.0d-10 ; opts%rtol = 1.0d-10
+  ret = krylov_block_solve(ws, c_funloc(cb_block_A), c_null_funptr,       &amp;
+                           c_null_funptr, c_loc(B), c_null_ptr, c_loc(opts))
+  ret = krylov_block_get_X(ws, c_loc(X), n, p)
+
+  write(*,&#39;(A,L1,A,I0,A,ES8.1)&#39;)                                          &amp;
+    &quot;Block solved: &quot;, (krylov_block_is_solved(ws) == 1),                  &amp;
+    &quot;   niter: &quot;, krylov_block_niter(ws),                                 &amp;
+    &quot;   max error: &quot;, maxval(abs(X - Xtrue))
+
+  ret = krylov_block_workspace_free(ws)
+
+contains
+
+  ! Y = A * X for a p-column block, A = tridiag(-1, 8, -1).
+  subroutine apply_A(Xin, Yout, pp)
+    integer, intent(in)         :: pp
+    real(c_double), intent(in)  :: Xin(:,:)
+    real(c_double), intent(out) :: Yout(:,:)
+    integer :: ii, jj
+    do jj = 1, pp
+      do ii = 1, n
+        Yout(ii,jj) = 8.0_c_double * Xin(ii,jj)
+        if (ii &gt; 1) Yout(ii,jj) = Yout(ii,jj) - Xin(ii-1,jj)
+        if (ii &lt; n) Yout(ii,jj) = Yout(ii,jj) - Xin(ii+1,jj)
+      end do
+    end do
+  end subroutine apply_A
+
+  ! Block matvec callback: Y = A*X for a block of p columns.
+  function cb_block_A(x_ptr, y_ptr, pblk, userdata) bind(c) result(ret)
+    type(c_ptr),    value :: x_ptr, y_ptr, userdata
+    integer(c_int)          :: ret
+    integer(c_int64_t), value :: pblk
+    real(c_double), pointer :: xx(:,:), yy(:,:)
+    call c_f_pointer(x_ptr, xx, [n, pblk])
+    call c_f_pointer(y_ptr, yy, [n, pblk])
+    call apply_A(xx, yy, int(pblk))
+    ret = 0
+  end function cb_block_A
+
+end program block_gmres</code></pre><h2 id="Fortran-specifics"><a class="docs-heading-anchor" href="#Fortran-specifics">Fortran specifics</a><a id="Fortran-specifics-1"></a><a class="docs-heading-anchor-permalink" href="#Fortran-specifics" title="Permalink"></a></h2><ul><li><p><code>include &#39;krylov.f90&#39;</code> must come after <code>implicit none</code>. The file declares the constants, the derived types <code>KrylovOptions</code> and <code>KrylovWorkspaceOptions</code> (both <code>bind(c)</code>), the abstract interfaces <code>krylov_matvec</code> and <code>krylov_block_matvec</code> of the callbacks, and the interfaces of all the functions. The compiler looks for it in the directory of the source file, then in the directories given with <code>-I</code>.</p></li><li><p>To use a module instead, put the <code>include</code> line in a module of your project, and <code>use</code> it in the program units that call the library. The module only holds declarations, so it adds no code to link:</p><pre><code class="language-fortran hljs">module krylov
+  use iso_c_binding
+  implicit none
+  include &#39;krylov.f90&#39;
+end module krylov</code></pre></li><li><p>Sizes are <code>integer(c_int64_t)</code>. Declare the dimensions with this kind, as in the examples, or convert them with <code>int(n, c_int64_t)</code>.</p></li><li><p>Every variable passed with <code>c_loc</code> needs the <code>target</code> attribute, including the option structs (<code>type(KrylovOptions), target :: opts</code>).</p></li><li><p>Arrays and structs are passed with <code>c_loc(array)</code> and <code>c_loc(opts)</code>. Pass <code>c_null_ptr</code> for an absent <code>c</code>, <code>opts</code> or <code>wopts</code>.</p></li><li><p>Callbacks are passed with <code>c_funloc(my_function)</code>. They must be <code>bind(c)</code> functions with three <code>type(c_ptr), value</code> arguments, which return an <code>integer(c_int)</code>. The value <code>0</code> means success, and any other value stops the solve. The block callbacks take a third argument <code>integer(c_int64_t), value :: p</code>, before <code>userdata</code>. Pass <code>c_null_funptr</code> for an unused callback. Inside a callback, <code>c_f_pointer</code> turns the pointers into Fortran arrays.</p></li><li><p><code>krylov_last_error</code> and <code>krylov_status_message</code> write into a <code>character(kind=c_char, len=...)</code> buffer, passed with its length. The text ends with <code>c_null_char</code>, and the function returns its length <code>l</code>, so the text is <code>buf(1:l)</code> when it fits in the buffer.</p></li><li><p><code>krylov_lbt_forward</code> takes strings that end with <code>c_null_char</code>, such as <code>&quot;libmkl_rt.so&quot; // c_null_char</code>, and <code>&quot;&quot; // c_null_char</code> for an empty <code>suffix_hint</code>. Without <code>c_null_char</code>, the library reads past the end of the string. See <a href="../reference/#ref-lbt">BLAS and LAPACK</a>.</p></li><li><p>The blocks of right-hand sides and solutions are two-dimensional Fortran arrays, passed with <code>c_loc</code>.</p></li></ul><h2 id="More-examples"><a class="docs-heading-anchor" href="#More-examples">More examples</a><a id="More-examples-1"></a><a class="docs-heading-anchor-permalink" href="#More-examples" title="Permalink"></a></h2><p>The CI also compiles and runs the following programs of the repository.</p><ul><li><a href="https://github.com/JuliaSmoothOptimizers/Krylov.jl/blob/main/interfaces/test/Fortran/test_all_solvers.f90"><code>test/Fortran/test_all_solvers.f90</code></a> runs every solver.</li><li><a href="https://github.com/JuliaSmoothOptimizers/Krylov.jl/blob/main/interfaces/test/Fortran/test_block.f90"><code>test/Fortran/test_block.f90</code></a> tests <code>block_gmres</code> and <code>block_minres</code>, through a module <code>krylov</code> defined as above.</li></ul></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../c/">« C interface</a><a class="docs-footer-nextpage" href="../../processes/">Krylov processes »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Wednesday 23 December 2026 19:11">Wednesday 23 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
