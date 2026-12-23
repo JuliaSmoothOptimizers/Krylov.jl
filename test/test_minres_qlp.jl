@@ -330,7 +330,7 @@
       # give the same result as without the constraint (the minimum-norm solution)
       A, b = diagm(FC[0.0; collect(1.0:19.0)]), FC[0.0; ones(19)]
       x_free, stats_free = minres_qlp(A, b)
-      x, stats = minres_qlp(A, b, radius=1.0e20)
+      x, stats = minres_qlp(A, b, radius=2*norm(xfree))
       @test stats.npcCount == 0
       @test stats.status == stats_free.status
       @test x ≈ x_free
