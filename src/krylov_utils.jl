@@ -360,16 +360,17 @@ macro kswap!(x, y)
 end
 
 """
-    roots = to_boundary(n, x, d, radius; flip, xNorm2, dNorm2)
+    roots = to_boundary(n, x, d, z, radius; flip, xNorm2, dNorm2, M, ldiv)
 
 Given a trust-region radius `radius`, a vector `x` lying inside the
 trust-region and a direction `d`, return `σ1` and `σ2` such that
 
     ‖x + σi d‖ = radius, i = 1, 2
 
-in the Euclidean norm.
-`n` is the length of vectors `x` and `d`.
-If known, ‖x‖² and ‖d‖² may be supplied with `xNorm2` and `dNorm2`.
+in the norm ‖u‖² = uᴴMu if `ldiv = false` and ‖u‖² = uᴴM⁻¹u if `ldiv = true`.
+The default `M = I` gives the Euclidean norm.
+`n` is the length of vectors `x` and `d`, and `z` is a work vector of length `n`, only used if `M ≠ I`.
+If known, ‖x‖² may be supplied with `xNorm2`, and ‖d‖² with `dNorm2` if `M = I`.
 
 If `flip` is set to `true`, `σ1` and `σ2` are computed such that
 
@@ -387,7 +388,7 @@ function to_boundary(n :: Int, x :: AbstractVector{FC}, d :: AbstractVector{FC},
     # (dᴴMd) σ² + (xᴴMd + dᴴMx) σ + (xᴴMx - Δ²).
     mulorldiv!(z, M, x, ldiv)
     rxd = kdot(n, z, d)
-    xNorm2 = kdotr(n, z, x)
+    xNorm2 == zero(T) && (xNorm2 = kdotr(n, z, x))
     mulorldiv!(z, M, d, ldiv)
     dNorm2 = kdotr(n, z, d)
   end
